@@ -15,10 +15,13 @@ export async function loginRequest(credentials: LoginCredentials): Promise<AuthS
   return response.data;
 }
 
-export async function refreshSessionRequest(refreshToken: string): Promise<AuthSession> {
+export async function refreshSessionRequest(
+  refreshToken: string,
+  organizationId?: string,
+): Promise<AuthSession> {
   const response = await apiRequest<AuthSession>("/auth/refresh", {
     method: "POST",
-    body: JSON.stringify({ refreshToken }),
+    body: JSON.stringify({ refreshToken, organizationId }),
   });
   return response.data;
 }

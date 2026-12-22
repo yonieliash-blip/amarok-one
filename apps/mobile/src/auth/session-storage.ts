@@ -4,18 +4,41 @@ import type { AuthSession, AuthUser } from "@amarok-one/types";
 const REFRESH_TOKEN_KEY = "amarok_mobile_refresh_token";
 const SHIFT_TRACKING_SESSION_KEY = "amarok_mobile_shift_tracking_session";
 
+export interface StoredAuthSession {
+  refreshToken: string;
+  organizationId?: string;
+  userId?: string;
+  accessToken?: string;
+}
+
 export interface ShiftTrackingSession {
   organizationId: string;
+  userId?: string;
   workDayStartedAt: string;
   accessToken: string;
 }
 
 export async function persistSession(session: AuthSession): Promise<void> {
-  await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, session.refreshToken);
+  const stored: StoredAuthSession = {
+    refreshToken: session.refreshToken,
+    organizationId: session.user.organization.id,
+    userId: session.user.id,
+    accessToken: session.accessToken,
+  };
+  await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, JSON.stringify(stored));
 }
 
-export async function readRefreshToken(): Promise<string | null> {
-  return SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
+export async function readStoredAuthSession(): Promise<StoredAuthSession | null> {
+  const raw = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
+  if (!raw) return null;
+  // A prior version stored the raw refresh token. Upgrade after the first refresh.
+  if (!raw.startsWith("{")) return { refreshToken: raw };
+  try {
+    const value = JSON.parse(raw) as StoredAuthSession;
+    return typeof value.refreshToken === "string" && value.refreshToken ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function clearSessionStorage(): Promise<void> {

@@ -1,13 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { submitTrackedLocations, type TrackedLocation } from "../api/attendance";
 import { isApiRequestError } from "../api/client";
-import { refreshSessionRequest } from "../api/auth";
-import {
-  persistSession,
-  persistShiftTrackingSession,
-  readRefreshToken,
-  readShiftTrackingSession,
-} from "../auth/session-storage";
+import { refreshStoredSession } from "../auth/session-refresh";
+import { readStoredAuthSession, readShiftTrackingSession } from "../auth/session-storage";
 
 const QUEUE_KEY = "@amarok/shift-location-queue";
 const MAX_QUEUED_POINTS = 500;
@@ -55,27 +50,48 @@ export async function flushTrackedLocations(
  */
 export async function flushBackgroundTrackedLocations(): Promise<number> {
   const tracking = await readShiftTrackingSession();
-  if (!tracking) return 0;
+  const stored = await readStoredAuthSession();
+  // Legacy tracking records are not rebound silently to a different account.
+  if (
+    !tracking?.userId ||
+    !stored ||
+    stored.userId !== tracking.userId ||
+    stored.organizationId !== tracking.organizationId
+  )
+    return 0;
+  const scope = { userId: tracking.userId, organizationId: tracking.organizationId };
 
   try {
     return await flushTrackedLocations(
       tracking.organizationId,
-      tracking.accessToken,
+      stored.accessToken ?? tracking.accessToken,
       tracking.workDayStartedAt,
     );
   } catch (error) {
-    if (!isApiRequestError(error) || (error.status !== 401 && error.status !== 403)) throw error;
+    if (!isApiRequestError(error) || error.status !== 401) throw error;
   }
 
-  const refreshToken = await readRefreshToken();
-  if (!refreshToken) throw new Error("Missing refresh token for background location tracking");
-  const session = await refreshSessionRequest(refreshToken);
-  await persistSession(session);
-  const refreshedTracking = { ...tracking, accessToken: session.accessToken };
-  await persistShiftTrackingSession(refreshedTracking);
+  const session = await refreshStoredSession(scope, stored.accessToken ?? tracking.accessToken);
+  if (
+    !session ||
+    !session.user.permissions.some((permission) => permission.slug === "my_attendance:write")
+  )
+    return 0;
+
+  // The workday may have ended or logout may have happened during rotation.
+  const current = await readShiftTrackingSession();
+  const currentStored = await readStoredAuthSession();
+  if (
+    !current ||
+    current.userId !== tracking.userId ||
+    current.organizationId !== tracking.organizationId ||
+    current.workDayStartedAt !== tracking.workDayStartedAt ||
+    currentStored?.refreshToken !== session.refreshToken
+  )
+    return 0;
   return flushTrackedLocations(
-    refreshedTracking.organizationId,
-    refreshedTracking.accessToken,
-    refreshedTracking.workDayStartedAt,
+    tracking.organizationId,
+    session.accessToken,
+    tracking.workDayStartedAt,
   );
 }
