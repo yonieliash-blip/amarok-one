@@ -7,6 +7,8 @@ import { LoginScreen } from "../screens/LoginScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { CurrentTaskScreen } from "../screens/CurrentTaskScreen";
 import { VisitScreen } from "../screens/VisitScreen";
+import { RoleHomeScreen, RestrictedScreen, SectionScreen, sectionLabels } from "../screens/RoleScreens";
+import { getMobileHome, getMobileSections } from "./mobile-access";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -25,7 +27,9 @@ const navTheme = {
 };
 
 export function RootNavigator() {
-  const { status } = useAuth();
+  const { status, user } = useAuth();
+  const home = getMobileHome(user);
+  const sections = getMobileSections(user);
 
   if (status === "loading") {
     return (
@@ -38,6 +42,7 @@ export function RootNavigator() {
   return (
     <NavigationContainer theme={navTheme}>
       <Stack.Navigator
+        key={status + "-" + home}
         screenOptions={{
           headerStyle: { backgroundColor: colors.bgPanel },
           headerShadowVisible: false,
@@ -48,13 +53,46 @@ export function RootNavigator() {
       >
         {status === "authenticated" ? (
           <>
-            <Stack.Screen name="Home" component={HomeScreen} options={{ title: "יום עבודה" }} />
-            <Stack.Screen
-              name="CurrentTask"
-              component={CurrentTaskScreen}
-              options={{ title: "משימה נוכחית" }}
-            />
-            <Stack.Screen name="Visit" component={VisitScreen} options={{ title: "ביקור" }} />
+            {home === "technician" ? (
+              <>
+                <Stack.Screen
+                  name="Home"
+                  component={HomeScreen}
+                  options={{ title: "יום עבודה" }}
+                />
+                <Stack.Screen
+                  name="CurrentTask"
+                  component={CurrentTaskScreen}
+                  options={{ title: "משימה נוכחית" }}
+                />
+                <Stack.Screen name="Visit" component={VisitScreen} options={{ title: "ביקור" }} />
+              </>
+            ) : home === "manager" ? (
+              <Stack.Screen
+                name="ManagerHome"
+                component={RoleHomeScreen}
+                options={{ title: "ניהול מערכת" }}
+              />
+            ) : home === "office" ? (
+              <Stack.Screen
+                name="OfficeHome"
+                component={RoleHomeScreen}
+                options={{ title: "ניהול משרד" }}
+              />
+            ) : (
+              <Stack.Screen
+                name="Restricted"
+                component={RestrictedScreen}
+                options={{ title: "גישה מוגבלת" }}
+              />
+            )}
+            {sections.length > 0 && (
+              <Stack.Screen
+                name="Section"
+                component={SectionScreen}
+                options={({ route }) => ({ title: sectionLabels[route.params.section] })}
+              />
+            )}
           </>
         ) : (
           <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
