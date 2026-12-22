@@ -25,7 +25,11 @@ import {
 } from "../api/attendance";
 import { Button, Card, Eyebrow, ScreenSubtitle, ScreenTitle, StatusPill } from "../components/ui";
 import { captureClockLocation } from "../location/clock-location";
-import { clearShiftTrackingSession, persistShiftTrackingSession } from "../auth/session-storage";
+import {
+  clearShiftTrackingSession,
+  persistShiftTrackingSession,
+  readShiftTrackingSession,
+} from "../auth/session-storage";
 import {
   enableBackgroundShiftTracking,
   isBackgroundShiftTrackingActive,
@@ -130,8 +134,16 @@ export function HomeScreen({ navigation }: Props) {
     // a briefly-null local state could stop valid background tracking.
     if (loading) return;
     if (workDayActive) {
-      void isBackgroundShiftTrackingActive()
-        .then(setBackgroundGpsTracking)
+      void Promise.all([isBackgroundShiftTrackingActive(), readShiftTrackingSession()])
+        .then(([enabled, tracking]) => {
+          setBackgroundGpsTracking(
+            enabled &&
+              !!tracking?.userId &&
+              tracking.userId === user?.id &&
+              tracking.organizationId === user?.organization.id &&
+              tracking.workDayStartedAt === workDayStartedAt,
+          );
+        })
         .catch(() => setBackgroundGpsTracking(false));
       return;
     }
@@ -141,7 +153,7 @@ export function HomeScreen({ navigation }: Props) {
         void clearShiftTrackingSession();
         setBackgroundGpsTracking(false);
       });
-  }, [loading, workDayActive]);
+  }, [loading, workDayActive, workDayStartedAt, user?.id, user?.organization.id]);
 
   async function handleStartWorkDay(): Promise<void> {
     if (!user || !accessToken) return;
@@ -152,6 +164,7 @@ export function HomeScreen({ navigation }: Props) {
 
     await persistShiftTrackingSession({
       organizationId: user.organization.id,
+      userId: user.id,
       workDayStartedAt: result.startedAt,
       accessToken,
     });
@@ -218,7 +231,17 @@ export function HomeScreen({ navigation }: Props) {
           text: "אישור",
           onPress: () => {
             setBackgroundGpsBusy(true);
-            void enableBackgroundShiftTracking()
+            if (!user || !accessToken || !workDayStartedAt || !workDayActive) {
+              setBackgroundGpsBusy(false);
+              return;
+            }
+            void persistShiftTrackingSession({
+              organizationId: user.organization.id,
+              userId: user.id,
+              workDayStartedAt,
+              accessToken,
+            })
+              .then(() => enableBackgroundShiftTracking())
               .then((enabled) => {
                 setBackgroundGpsTracking(enabled);
                 if (!enabled) {

@@ -17,6 +17,16 @@ export function isApiRequestError(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError;
 }
 
+type RefreshHandler = (accessToken: string) => void;
+let refreshHandler: RefreshHandler | undefined;
+
+export function registerSessionRefreshHandler(handler: RefreshHandler): () => void {
+  refreshHandler = handler;
+  return () => {
+    if (refreshHandler === handler) refreshHandler = undefined;
+  };
+}
+
 function isDevelopmentBuild(): boolean {
   return process.env.NODE_ENV !== "production";
 }
@@ -71,6 +81,15 @@ export async function apiRequest<T>(
       "לא ניתן להתחבר לשרת האפליקציה. יש לבדוק את החיבור לאינטרנט ולנסות שוב.",
       0,
     );
+  }
+
+  // Notify the session provider, but never replay a mutation automatically.
+  if (
+    accessToken &&
+    !path.startsWith("/auth/") &&
+    (response.status === 401 || response.headers.get("X-Permissions-Stale") === "true")
+  ) {
+    refreshHandler?.(accessToken);
   }
 
   if (!response.ok) {
