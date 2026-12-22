@@ -51,10 +51,11 @@ main() {
 
   verify_migration_history() {
     local applied migration file
-    test "$(scalar 'SELECT current_database()')" = amarok_one
-    test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
-    applied="$(scalar 'SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL')"
+    test "$(scalar 'SELECT current_database()')" = amarok_one || return 1
+    test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0 || return 1
+    applied="$(scalar 'SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL')" || return 1
     for file in apps/api/prisma/migrations/*/migration.sql; do
+      test -f "$file" || return 1
       migration="$(basename "$(dirname "$file")")"
       if ! grep -Fxq "$migration" <<< "$applied"; then
         echo "Pending migration requires separate reviewed Staging approval: $migration" >&2
@@ -72,7 +73,7 @@ main() {
   db_before="$(compose ps -q postgres)"
   old_api="$(compose ps -q api)"
   old_web="$(compose ps -q web)"
-  test -n "$db_before" && test -n "$old_api" && test -n "$old_web"
+  [[ -n "$db_before" && -n "$old_api" && -n "$old_web" ]]
   api_old_id="$(sudo -n docker inspect --format '{{.Image}}' "$old_api")"
   web_old_id="$(sudo -n docker inspect --format '{{.Image}}' "$old_web")"
   sudo -n docker image inspect "$api_old_id" >/dev/null
