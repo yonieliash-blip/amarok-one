@@ -1,23 +1,23 @@
-name: Staging approved single technician module adjustment
+name: Guarded PR99 Staging deployment completion
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Restrict one verified technician after PR99 deploy
+        description: Complete approved PR99 deployment and verify runtime
         required: true
         type: choice
         options:
-          - approved_pr99_technician_module_update
+          - pr99_runtime_switch
 permissions:
   contents: read
 concurrency:
   group: staging-operations
   cancel-in-progress: false
 jobs:
-  adjust:
-    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'approved_pr99_technician_module_update'
+  switch:
+    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'pr99_runtime_switch'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     environment: staging
     steps:
       - name: Configure existing Staging SSH connection
@@ -29,7 +29,7 @@ jobs:
           printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
-      - name: Verify deployed code, backup and update exact technician module
+      - name: Verify runtime images and complete the guarded switch
         run: |
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@staging.amarok-ce.com 'bash -s' <<'REMOTE'
           set -euo pipefail
@@ -37,93 +37,84 @@ jobs:
           cd /home/ubuntu/amarok-one
           test "$(git branch --show-current)" = main
           test "$(git rev-parse HEAD)" = b2a455065d2d109d127de53eccfa2e0c9c5e3636
-          git diff --quiet HEAD -- apps/api packages/permissions infrastructure/staging
+          git diff --quiet HEAD -- apps/api packages/permissions apps/web infrastructure/staging
           compose() { sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml "$@"; }
-          sql() { compose exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; }
-          echo '=== Verify deployed API authorization resolver ==='
-          curl -fsS --max-time 15 https://staging-api.amarok-ce.com/health | grep -q '"database":"connected"'
-          curl -fsS --max-time 15 https://staging.amarok-ce.com/health
-          printf '\n'
-          compose exec -T api node --input-type=module -e '
-          import assert from "node:assert/strict";
-          import { resolveEffectivePermissions, isAssignedServiceCallsOnly } from "@amarok-one/permissions";
-          const perms=(role,mods,owner=false)=>resolveEffectivePermissions({primaryRoleSlug:role,enabledModules:mods,isOrganizationOwner:owner,primaryRoleIsOwner:owner}).permissions;
-          const tech=perms("technician",["core"]);
-          assert(isAssignedServiceCallsOnly(tech));
-          for(const p of ["my_service_calls:read","my_service_calls:write","my_attendance:write","messages:read","messages:write","tasks:read","tasks:write"]) assert(tech.includes(p),p);
-          for(const p of ["service_calls:read","service_calls:write","service_calls:assign","service_calls:close","messages:manage","tasks:manage","users:write","document_cases:read"]) assert(!tech.includes(p),p);
-          assert(perms("technician",["core","service"]).includes("service_calls:assign"));
-          assert(perms("organization-owner",[],true).includes("users:write"));
-          assert(perms("accounting",["core","finance","office"]).includes("document_cases:read"));
-          console.log("VERIFIED_DEPLOYED_ROLE_RESOLVER");
-          ' </dev/null
-          echo '=== Create private current database backup ==='
-          mkdir -p backups
-          test ! -L backups
-          dir="$(mktemp -d "$PWD/backups/staging-pr99-role-20261222.XXXXXX")"
-          chmod 700 "$dir"
-          archive="$dir/amarok_one_before_role_update.dump"
-          compose exec -T postgres sh -ec 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' </dev/null > "$archive"
-          chmod 600 "$archive"
-          test -s "$archive"
-          compose exec -T postgres pg_restore --list < "$archive" > "$dir/archive-list.txt"
-          grep -q 'TABLE DATA public member_module_access' "$dir/archive-list.txt"
-          grep -q 'TABLE DATA public organization_members' "$dir/archive-list.txt"
-          compose exec -T postgres pg_restore --file=/dev/null < "$archive"
-          sha256sum "$archive" > "$dir/sha256.txt"
-          sha256sum -c "$dir/sha256.txt"
-          echo "VERIFIED_PRIVATE_BACKUP=$archive"
-          echo '=== Restrict only the uniquely matched active field technician ==='
-          sql <<'SQL'
-          BEGIN;
-          SET LOCAL lock_timeout='5s';
-          SET LOCAL statement_timeout='30s';
-          LOCK TABLE public.users,public.roles,public.organizations,public.customers IN SHARE MODE;
-          LOCK TABLE public.organization_members,public.member_module_access IN SHARE ROW EXCLUSIVE MODE;
-          CREATE TEMP TABLE target_member ON COMMIT DROP AS
-           SELECT m.id, m."organizationId",m."permissionsVersion"
-           FROM public.users u
-           JOIN public.organization_members m ON m."userId"=u.id
-           JOIN public.roles r ON r.id=m."primaryRoleId" AND r."organizationId"=m."organizationId"
-           JOIN public.organizations o ON o.id=m."organizationId"
-           WHERE (lower(u."displayName") ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל' OR lower(split_part(u.email,'@',1)) ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל')
-           AND u."deletedAt" IS NULL AND u."isActive" AND m."deletedAt" IS NULL AND m.status='ACTIVE'
-           AND r."deletedAt" IS NULL AND r.slug='technician' AND NOT r."isOwner" AND NOT m."isOrganizationOwner" AND o."deletedAt" IS NULL;
-          DO $guard$ BEGIN
-           IF current_database() <> 'amarok_one' OR current_schema() <> 'public' THEN RAISE EXCEPTION 'Wrong database'; END IF;
-           IF (SELECT count(*) FROM target_member) <> 1 THEN RAISE EXCEPTION 'Ambiguous or missing technician'; END IF;
-           IF (SELECT count(*) FROM public.users u WHERE (lower(u."displayName") ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל' OR lower(split_part(u.email,'@',1)) ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל') AND u."deletedAt" IS NULL AND u."isActive") <> 1 THEN RAISE EXCEPTION 'Ambiguous active account'; END IF;
-           IF (SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL) <> 142 OR
-           (SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL) <> 0 OR
-           (SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) <> 38 THEN RAISE EXCEPTION 'Unexpected Staging baseline'; END IF;
-           IF (SELECT count(*) FROM public.member_module_access a JOIN target_member m ON a."organizationMemberId"=m.id AND a."organizationId"=m."organizationId" WHERE a.enabled) <> 2 OR
-           (SELECT count(*) FROM public.member_module_access a JOIN target_member m ON a."organizationMemberId"=m.id AND a."organizationId"=m."organizationId" WHERE a.enabled AND a."moduleKey" IN ('core','service')) <> 2 THEN RAISE EXCEPTION 'Unexpected module assignment; no changes'; END IF;
-          END $guard$;
-          CREATE TEMP TABLE other_members_before ON COMMIT DROP AS
-           SELECT m.* FROM public.organization_members m WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=m.id);
-          CREATE TEMP TABLE other_modules_before ON COMMIT DROP AS
-           SELECT a.* FROM public.member_module_access a WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=a."organizationMemberId" AND a."organizationId"=t."organizationId" AND a."moduleKey"='service');
-          UPDATE public.member_module_access a SET enabled=false,"updatedAt"=CURRENT_TIMESTAMP
-           FROM target_member t WHERE a."organizationMemberId"=t.id AND a."organizationId"=t."organizationId" AND a."moduleKey"='service' AND a.enabled;
-          UPDATE public.organization_members m SET "permissionsVersion"=m."permissionsVersion"+1,"updatedAt"=CURRENT_TIMESTAMP
-           FROM target_member t WHERE m.id=t.id AND m."organizationId"=t."organizationId" AND m."permissionsVersion"=t."permissionsVersion";
-          DO $verify$ BEGIN
-           IF (SELECT count(*) FROM public.member_module_access a JOIN target_member t ON a."organizationMemberId"=t.id AND a."organizationId"=t."organizationId" WHERE a.enabled) <> 1 OR
-           (SELECT count(*) FROM public.member_module_access a JOIN target_member t ON a."organizationMemberId"=t.id AND a."organizationId"=t."organizationId" WHERE a.enabled AND a."moduleKey"='core') <> 1 OR
-           (SELECT count(*) FROM public.organization_members m JOIN target_member t ON t.id=m.id WHERE m."permissionsVersion"=t."permissionsVersion"+1) <> 1 THEN RAISE EXCEPTION 'Target verification failed'; END IF;
-           IF EXISTS(SELECT * FROM other_members_before EXCEPT SELECT m.* FROM public.organization_members m WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=m.id)) OR
-           EXISTS(SELECT m.* FROM public.organization_members m WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=m.id) EXCEPT SELECT * FROM other_members_before) OR
-           EXISTS(SELECT * FROM other_modules_before EXCEPT SELECT a.* FROM public.member_module_access a WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=a."organizationMemberId" AND a."organizationId"=t."organizationId" AND a."moduleKey"='service')) OR
-           EXISTS(SELECT a.* FROM public.member_module_access a WHERE NOT EXISTS(SELECT 1 FROM target_member t WHERE t.id=a."organizationMemberId" AND a."organizationId"=t."organizationId" AND a."moduleKey"='service') EXCEPT SELECT * FROM other_modules_before)
-           THEN RAISE EXCEPTION 'Other member/module changed'; END IF;
-           IF (SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL) <> 142 THEN RAISE EXCEPTION 'Customer count changed'; END IF;
-          END $verify$;
-          SELECT count(*) AS targeted_members FROM target_member;
-          SELECT a."moduleKey",a.enabled FROM public.member_module_access a JOIN target_member t ON t.id=a."organizationMemberId" AND t."organizationId"=a."organizationId" WHERE a."moduleKey" IN ('core','service') ORDER BY a."moduleKey";
-          SELECT count(*) AS active_customers FROM public.customers WHERE "deletedAt" IS NULL;
-          COMMIT;
-          SQL
-          echo 'VERIFIED_ONE_TECHNICIAN_UPDATED_OTHER_MEMBERS_AND_MODULES_UNCHANGED'
-          curl -fsS --max-time 15 https://staging-api.amarok-ce.com/health
-          printf '\nROLE_UPDATE_COMPLETE\n'
+          scalar() { compose exec -T postgres sh -ec 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000" psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh -c "$1" </dev/null; }
+          healthy() {
+            for i in $(seq 1 30); do
+              local cid
+              cid="$(compose ps -q "$1")"
+              if [ -n "$cid" ] && [ "$(sudo -n docker inspect --format '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)" = healthy ] && curl -fsS --max-time 5 "$2" >/dev/null; then return 0; fi
+              sleep 4
+            done
+            return 1
+          }
+          old_api="$(compose ps -q api)"
+          old_web="$(compose ps -q web)"
+          db_before="$(compose ps -q postgres)"
+          test -n "$old_api" && test -n "$old_web" && test -n "$db_before"
+          old_api_image="$(sudo -n docker inspect --format '{{.Image}}' "$old_api")"
+          old_web_image="$(sudo -n docker inspect --format '{{.Image}}' "$old_web")"
+          api_rollback=amarok-one-staging-api:before-pr99-20261222
+          web_rollback=amarok-one-staging-web:before-pr99-20261222
+          test "$(sudo -n docker image inspect --format '{{.Id}}' "$api_rollback")" = "$old_api_image"
+          test "$(sudo -n docker image inspect --format '{{.Id}}' "$web_rollback")" = "$old_web_image"
+          expected=sha256:4bea53c2ea25b4b9014261d5a4930d7473c9f804c9219dc853c4faf7154c02bc
+          test "$(sudo -n docker image inspect --format '{{.Id}}' amarok-one-staging-api:latest)" = "$expected"
+          test "$(scalar 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL')" = 142
+          test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+          test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL')" = 38
+          echo 'VERIFIED_BASELINE_AND_ROLLBACK_IMAGES'
+          verify_js='import assert from "node:assert/strict"; import {resolveEffectivePermissions,isAssignedServiceCallsOnly} from "@amarok-one/permissions"; const p=(role,mods,owner=false)=>resolveEffectivePermissions({primaryRoleSlug:role,enabledModules:mods,isOrganizationOwner:owner,primaryRoleIsOwner:owner}).permissions; const tech=p("technician",["core"]); assert(isAssignedServiceCallsOnly(tech)); for(const x of ["my_service_calls:read","my_service_calls:write","my_attendance:write","messages:read","messages:write","tasks:read","tasks:write"]) assert(tech.includes(x),x); for(const x of ["service_calls:read","service_calls:write","service_calls:assign","service_calls:close","messages:manage","tasks:manage","users:write","document_cases:read"]) assert(!tech.includes(x),x); assert(p("technician",["core","service"]).includes("service_calls:assign")); assert(p("organization-owner",[],true).includes("users:write")); assert(p("accounting",["core","finance","office"]).includes("document_cases:read")); console.log("ROLE_RESOLVER_VERIFIED");'
+          sudo -n docker run --rm --network none --entrypoint node "$expected" --input-type=module -e "$verify_js" </dev/null
+          echo 'VERIFIED_PREBUILT_API'
+          free_kb="$(df -Pk "$PWD" | awk 'NR==2 {print $4}')"
+          echo "FREE_KB=$free_kb"
+          test "$free_kb" -ge 5242880
+          # The context is a new directory containing tracked files only, not the live checkout.
+          build_dir="$(mktemp -d /tmp/amarok-pr99-clean-source.XXXXXX)"
+          git archive HEAD | tar -x -C "$build_dir"
+          test ! -e "$build_dir/backups"
+          test ! -e "$build_dir/infrastructure/staging/staging.env"
+          test ! -e "$build_dir/.env"
+          web_candidate=amarok-one-staging-web:verified-pr99-b2a4550
+          sudo -n docker build -f "$build_dir/infrastructure/docker/Dockerfile.web" --build-arg VITE_API_URL=https://staging-api.amarok-ce.com --build-arg BUILD_SHA=b2a455065d2d109d127de53eccfa2e0c9c5e3636 -t "$web_candidate" "$build_dir" </dev/null
+          sudo -n docker run --rm --network none --entrypoint sh "$web_candidate" -ec 'test -s /usr/share/nginx/html/index.html; test "$(cat /usr/share/nginx/html/version.txt)" = b2a455065d2d109d127de53eccfa2e0c9c5e3636; nginx -t' </dev/null
+          web_new="$(sudo -n docker image inspect --format '{{.Id}}' "$web_candidate")"
+          echo 'VERIFIED_NEW_WEB_IMAGE'
+          test "$(compose ps -q api)" = "$old_api"
+          test "$(compose ps -q web)" = "$old_web"
+          test "$(compose ps -q postgres)" = "$db_before"
+          test "$(sudo -n docker image inspect --format '{{.Id}}' amarok-one-staging-api:latest)" = "$expected"
+          test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+          test "$(scalar 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL')" = 142
+          compose up --help | grep -q -- '--no-build'
+          compose up --help | grep -q -- '--pull'
+          sudo -n docker image tag "$web_candidate" amarok-one-staging-web:latest
+          echo 'BEGIN_GUARDED_SWITCH'
+          if compose up -d --no-deps --no-build --pull never --force-recreate api </dev/null &&
+             healthy api https://staging-api.amarok-ce.com/health &&
+             test "$(sudo -n docker inspect --format '{{.Image}}' "$(compose ps -q api)")" = "$expected" &&
+             compose exec -T api node --input-type=module -e "$verify_js" </dev/null &&
+             compose up -d --no-deps --no-build --pull never --force-recreate web </dev/null &&
+             healthy web https://staging.amarok-ce.com/health &&
+             test "$(sudo -n docker inspect --format '{{.Image}}' "$(compose ps -q web)")" = "$web_new" &&
+             test "$(curl -fsS --max-time 15 https://staging.amarok-ce.com/version.txt)" = b2a455065d2d109d127de53eccfa2e0c9c5e3636 &&
+             test "$(compose ps -q postgres)" = "$db_before" &&
+             test "$(scalar 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL')" = 142 &&
+             test "$(scalar 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0; then
+            echo 'PR99_DEPLOYED_AND_RUNTIME_VERIFIED'
+            echo '142_CUSTOMERS_NO_FAILED_MIGRATIONS_DATABASE_CONTAINER_UNCHANGED'
+          else
+            echo 'SWITCH_FAILED_BEGIN_ROLLBACK'
+            sudo -n docker image tag "$api_rollback" amarok-one-staging-api:latest
+            sudo -n docker image tag "$web_rollback" amarok-one-staging-web:latest
+            if compose up -d --no-deps --no-build --pull never --force-recreate api web </dev/null &&
+              healthy api https://staging-api.amarok-ce.com/health && healthy web https://staging.amarok-ce.com/health; then
+              echo 'ROLLBACK_HEALTH_VERIFIED'
+            else
+              echo 'ROLLBACK_NOT_VERIFIED'
+            fi
+            exit 1
+          fi
           REMOTE
