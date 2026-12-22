@@ -1,4 +1,4 @@
-import { TENANT_PERMISSION_SLUGS, type PermissionSlug } from "./permissions.js";
+import { PERMISSIONS, TENANT_PERMISSION_SLUGS, type PermissionSlug } from "./permissions.js";
 import { ORGANIZATION_OWNER_ROLE_SLUG } from "./roles.js";
 import { expandEnabledModules, isModuleKey, type ModuleKey } from "./modules.js";
 
@@ -42,6 +42,22 @@ export function resolveEffectivePermissions(
       enabledModules: ["core", "service", "inventory", "finance", "office", "administration"],
       isOrganizationOwner: true,
     };
+  }
+
+  // A field technician must never inherit control-center privileges from an
+  // accidentally enabled management module. Personal task access is safe:
+  // the task service scopes reads and updates to the authenticated assignee.
+  if (input.primaryRoleSlug === "technician") {
+    const enabledModules = normalizeEnabledModules(input.enabledModules).filter(
+      (moduleKey) => moduleKey === "core",
+    );
+    const permissions = expandEnabledModules(enabledModules);
+
+    if (enabledModules.includes("core")) {
+      permissions.push(PERMISSIONS.TASKS_READ, PERMISSIONS.TASKS_WRITE);
+    }
+
+    return { permissions, enabledModules, isOrganizationOwner: false };
   }
 
   const enabledModules = normalizeEnabledModules(input.enabledModules);
