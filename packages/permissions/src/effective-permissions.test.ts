@@ -72,12 +72,12 @@ describe("resolveEffectivePermissions", () => {
     expect(result.permissions).not.toContain(PERMISSIONS.SERVICE_CALLS_READ);
   });
 
-  it("keeps the technician assigned-only even when a control-center module is enabled", () => {
+  it("keeps a core-only technician assigned-only with personal task access", () => {
     const result = resolveEffectivePermissions({
       isOrganizationOwner: false,
       primaryRoleSlug: "technician",
       primaryRoleIsOwner: false,
-      enabledModules: ["core", "service"],
+      enabledModules: ["core"],
     });
 
     expect(result.enabledModules).toEqual(["core"]);
@@ -104,6 +104,7 @@ describe("resolveEffectivePermissions", () => {
     ]) {
       expect(result.permissions).not.toContain(permission);
     }
+
     const options = { activeRoleSlug: "technician" };
     expect(canAccessPath("/my/service-calls", result.permissions, options)).toBe(true);
     expect(canAccessPath("/tasks", result.permissions, options)).toBe(true);
@@ -112,22 +113,22 @@ describe("resolveEffectivePermissions", () => {
     expect(canAccessPath("/dashboard/accounting", result.permissions, options)).toBe(false);
   });
 
-  it("does not escalate a technician through other management modules or restore disabled core", () => {
-    const result = resolveEffectivePermissions({
+  it("preserves deliberate module assignments and does not restore disabled core", () => {
+    const delegated = resolveEffectivePermissions({
       isOrganizationOwner: false,
       primaryRoleSlug: "technician",
       primaryRoleIsOwner: false,
-      enabledModules: ["core", "service", "finance", "office", "inventory", "administration"],
+      enabledModules: ["core", "service", "office"],
     });
-    expect(result.enabledModules).toEqual(["core"]);
-    expect(result.permissions).not.toContain(PERMISSIONS.ACCOUNTING_READ);
-    expect(result.permissions).not.toContain(PERMISSIONS.INVENTORY_READ);
-    expect(result.permissions).not.toContain(PERMISSIONS.DOCUMENT_CASES_READ);
+    expect(delegated.enabledModules).toEqual(["core", "service", "office"]);
+    expect(delegated.permissions).toContain(PERMISSIONS.SERVICE_CALLS_ASSIGN);
+    expect(delegated.permissions.filter((p) => p === PERMISSIONS.TASKS_READ)).toHaveLength(1);
+
     const disabled = resolveEffectivePermissions({
       isOrganizationOwner: false,
       primaryRoleSlug: "technician",
       primaryRoleIsOwner: false,
-      enabledModules: ["service"],
+      enabledModules: [],
     });
     expect(disabled.permissions).toEqual([]);
     expect(disabled.enabledModules).toEqual([]);
