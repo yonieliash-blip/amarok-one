@@ -1,39 +1,91 @@
-name: Technician scope isolated regression tests
+name: Staging PR99 preflight
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Verify exact candidate on ephemeral runner, no deployment
+        description: Preserve current image references and verify baseline
         required: true
         type: choice
         options:
-          - technician_scope_tests
+          - pr99_preflight
 permissions:
   contents: read
+concurrency:
+  group: staging-operations
+  cancel-in-progress: false
 jobs:
-  verify:
-    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'technician_scope_tests'
+  inspect:
+    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'pr99_preflight'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    environment: staging
     steps:
-      - name: Check out exact technician scope candidate
-        uses: actions/checkout@v4
-        with:
-          ref: 1065d01c802dad45c4c6f991cbe4ac66d377905e
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install pinned dependencies
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 1065d01c802dad45c4c6f991cbe4ac66d377905e
-          corepack enable
-          corepack prepare pnpm@10.12.4 --activate
-          pnpm install --frozen-lockfile
-      - name: Check formatting and run workspace quality gates
-        run: pnpm verify
-      - name: Verify staging mobile release settings without building or submitting
+      - name: Configure existing Staging SSH connection
         env:
-          EXPO_PUBLIC_API_URL: https://staging-api.amarok-ce.com
-        run: pnpm --filter @amarok-one/mobile release:check:ios:staging
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Verify current services and preserve local image references
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@staging.amarok-ce.com 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          cd /home/ubuntu/amarok-one
+          test "$(git branch --show-current)" = main
+          test "$(git rev-parse HEAD)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e
+          compose() { sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml "$@"; }
+          echo '=== Verify active services and disk ==='
+          curl -fsS --max-time 12 https://staging-api.amarok-ce.com/health | grep -q '"database":"connected"'
+          curl -fsS --max-time 12 https://staging.amarok-ce.com/health
+          printf '\n'
+          df -h "$PWD"
+          free_kb="$(df -Pk "$PWD" | awk 'NR==2 {print $4}')"
+          test "$free_kb" -ge 8388608
+          echo '=== Preserve current runnable image references ==='
+          for svc in api web; do
+            cid="$(compose ps -q "$svc")"
+            test -n "$cid"
+            test "$(sudo -n docker inspect --format '{{.State.Health.Status}}' "$cid")" = healthy
+            image="$(sudo -n docker inspect --format '{{.Image}}' "$cid")"
+            sudo -n docker image inspect "$image" >/dev/null
+            tag="amarok-one-staging-$svc:before-pr99-20261222"
+            if sudo -n docker image inspect "$tag" >/dev/null 2>&1; then
+              test "$(sudo -n docker image inspect --format '{{.Id}}' "$tag")" = "$image"
+            else
+              sudo -n docker image tag "$image" "$tag"
+            fi
+            test "$(sudo -n docker image inspect --format '{{.Id}}' "$tag")" = "$image"
+            echo "ROLLBACK_IMAGE_VERIFIED=$svc"
+          done
+          echo '=== Verify database and one matching active technician ==='
+          compose exec -T postgres sh -ec 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000" psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+          BEGIN TRANSACTION READ ONLY;
+          DO $$ BEGIN
+            IF current_database() <> 'amarok_one' OR (SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL) <> 142 OR
+               (SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL) <> 0 OR
+               (SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) <> 38
+            THEN RAISE EXCEPTION 'Staging database baseline changed'; END IF;
+          END $$;
+          WITH matched AS (
+            SELECT m.id, m."organizationId"
+            FROM public.users u JOIN public.organization_members m ON m."userId"=u.id
+            JOIN public.roles r ON r.id=m."primaryRoleId"
+            JOIN public.organizations o ON o.id=m."organizationId"
+            WHERE (lower(u."displayName") ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל' OR lower(split_part(u.email,'@',1)) ~ '(^|[^a-z])daniel([^a-z]|$)|דניאל')
+              AND u."deletedAt" IS NULL AND u."isActive" AND m."deletedAt" IS NULL AND m.status='ACTIVE'
+              AND r."deletedAt" IS NULL AND r.slug='technician' AND NOT r."isOwner" AND NOT m."isOrganizationOwner" AND o."deletedAt" IS NULL
+          )
+          SELECT count(DISTINCT m.id) AS matched_active_technicians,
+                 count(DISTINCT a.id) FILTER(WHERE a.enabled AND a."moduleKey"='core') AS core_enabled,
+                 count(DISTINCT a.id) FILTER(WHERE a.enabled AND a."moduleKey"='service') AS service_enabled,
+                 count(DISTINCT a.id) FILTER(WHERE a.enabled AND a."moduleKey" NOT IN ('core','service')) AS other_enabled
+          FROM matched m LEFT JOIN public.member_module_access a ON a."organizationMemberId"=m.id AND a."organizationId"=m."organizationId";
+          SELECT count(*) AS active_customers FROM public.customers WHERE "deletedAt" IS NULL;
+          ROLLBACK;
+          SQL
+          echo 'PREFLIGHT_COMPLETE_NO_DEPLOYMENT'
+          REMOTE
