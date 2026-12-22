@@ -1,8 +1,9 @@
-import type { AuthUser } from "@amarok-one/types";
+import type { AuthUser, Task } from "@amarok-one/types";
 import { isAssignedServiceCallsOnly } from "@amarok-one/permissions";
 
 export type MobileHome = "manager" | "office" | "technician" | "restricted";
-export type MobileSection = "customers" | "equipment" | "service-calls" | "tasks" | "document-cases";
+export type MobileSection =
+  "customers" | "equipment" | "service-calls" | "tasks" | "document-cases";
 
 const sections: Record<MobileSection, string> = {
   customers: "customers:read",
@@ -17,7 +18,8 @@ export function getMobileHome(user: AuthUser | null): MobileHome {
   const permissions = user.permissions.map((permission) => permission.slug);
   switch (user.role.slug) {
     case "technician":
-      return isAssignedServiceCallsOnly(permissions) && permissions.includes("my_service_calls:write")
+      return isAssignedServiceCallsOnly(permissions) &&
+        permissions.includes("my_service_calls:write")
         ? "technician"
         : "restricted";
     case "organization-owner":
@@ -49,4 +51,17 @@ export function getMobileSections(user: AuthUser | null): MobileSection[] {
           ? ["tasks"]
           : [];
   return candidates.filter((section) => granted.has(sections[section]));
+}
+
+export function canUpdateOwnTask(
+  user: AuthUser | null,
+  task: Pick<Task, "assignedToId" | "status">,
+): boolean {
+  return (
+    !!user &&
+    getMobileSections(user).includes("tasks") &&
+    task.assignedToId === user.id &&
+    task.status !== "completed" &&
+    user.permissions.some((p) => p.slug === "tasks:write" || p.slug === "tasks:manage")
+  );
 }

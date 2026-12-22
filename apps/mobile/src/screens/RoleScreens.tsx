@@ -1,13 +1,29 @@
-import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useNavigation } from "@react-navigation/native";
-import type { NativeStackNavigationProp, NativeStackScreenProps } from "@react-navigation/native-stack";
+import type {
+  NativeStackNavigationProp,
+  NativeStackScreenProps,
+} from "@react-navigation/native-stack";
 import type { Customer, Equipment, ServiceCall, Task } from "@amarok-one/types";
 import { useAuth } from "../auth/AuthContext";
 import { apiRequest } from "../api/client";
 import { Button, Card, ScreenSubtitle, ScreenTitle } from "../components/ui";
 import { colors, spacing } from "../theme";
-import { getMobileHome, getMobileSections, type MobileSection } from "../navigation/mobile-access";
+import {
+  canUpdateOwnTask,
+  getMobileHome,
+  getMobileSections,
+  type MobileSection,
+} from "../navigation/mobile-access";
 import type { RootStackParamList } from "../navigation/types";
 
 export const sectionLabels: Record<MobileSection, string> = {
@@ -18,7 +34,12 @@ export const sectionLabels: Record<MobileSection, string> = {
   "document-cases": "תיקי מסמכים",
 };
 
-type Row = { id: string; title: string; detail: string };
+type Row = {
+  id: string;
+  title: string;
+  detail: string;
+  task?: Pick<Task, "assignedToId" | "status">;
+};
 
 type DocumentRow = {
   id: string;
@@ -42,12 +63,14 @@ async function loadRows(
   section: MobileSection,
   organizationId: string,
   accessToken: string,
+  page: number,
 ): Promise<{ rows: Row[]; total?: number }> {
   const base = "/organizations/" + encodeURIComponent(organizationId) + "/";
   const options = { accessToken };
+  const query = "?pageSize=100&page=" + page;
   switch (section) {
     case "customers": {
-      const res = await apiRequest<Customer[]>(base + "customers?pageSize=100", options);
+      const res = await apiRequest<Customer[]>(base + "customers" + query, options);
       return {
         rows: res.data.map((x) => ({
           id: x.id,
@@ -58,7 +81,7 @@ async function loadRows(
       };
     }
     case "equipment": {
-      const res = await apiRequest<Equipment[]>(base + "equipment?pageSize=100", options);
+      const res = await apiRequest<Equipment[]>(base + "equipment" + query, options);
       return {
         rows: res.data.map((x) => ({
           id: x.id,
@@ -69,7 +92,7 @@ async function loadRows(
       };
     }
     case "service-calls": {
-      const res = await apiRequest<ServiceCall[]>(base + "service-calls?pageSize=100", options);
+      const res = await apiRequest<ServiceCall[]>(base + "service-calls" + query, options);
       return {
         rows: res.data.map((x) => ({
           id: x.id,
@@ -86,6 +109,7 @@ async function loadRows(
           id: x.id,
           title: x.title,
           detail: detail(taskStatuses[x.status], x.dueAt?.slice(0, 10)),
+          task: { assignedToId: x.assignedToId, status: x.status },
         })),
       };
     }
@@ -121,7 +145,9 @@ export function RoleHomeScreen() {
 
   return (
     <View style={styles.container}>
-      <ScreenTitle style={styles.rtl}>{home === "manager" ? "ניהול מערכת" : "ניהול משרד"}</ScreenTitle>
+      <ScreenTitle style={styles.rtl}>
+        {home === "manager" ? "ניהול מערכת" : "ניהול משרד"}
+      </ScreenTitle>
       <ScreenSubtitle style={styles.rtl}>{user?.displayName}</ScreenSubtitle>
       <Card>
         {getMobileSections(user).map((section) => (
@@ -138,67 +164,113 @@ export function RoleHomeScreen() {
   );
 }
 
-export function SectionScreen({
-  route,
-}: NativeStackScreenProps<RootStackParamList, "Section">) {
+export function SectionScreen({ route }: NativeStackScreenProps<RootStackParamList, "Section">) {
   const { user, accessToken } = useAuth();
   const { section } = route.params;
   const allowed = getMobileSections(user).includes(section);
   const organizationId = user?.organization.id;
-  const [rows, setRows] = useState<Row[]>([]);
-  const [total, setTotal] = useState<number>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [result, setResult] = useState<{
+    key: string;
+    rows: Row[];
+    total?: number;
+    error: boolean;
+  }>();
   const [generation, setGeneration] = useState(0);
+  const [page, setPage] = useState(1);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [actionError, setActionError] = useState(false);
+  const savingRef = useRef(false);
 
   const reload = useCallback(() => setGeneration((x) => x + 1), []);
 
-  useEffect(() => {
-    let cancelled = false;
-    setRows([]);
-    setTotal(undefined);
-    setError(false);
-    setLoading(true);
-    if (!allowed || !organizationId || !accessToken) {
-      setLoading(false);
-      return;
-    }
+  const requestKey = JSON.stringify([user?.id, organizationId, section, generation, page]);
+  const current = result?.key === requestKey ? result : undefined;
+  const rows = current?.rows ?? [];
+  const total = current?.total;
+  const loading = allowed && !!organizationId && !!accessToken && !current;
+  const error = current?.error ?? !accessToken;
 
-    void loadRows(section, organizationId, accessToken)
-      .then((result) => {
-        if (cancelled) return;
-        setRows(result.rows);
-        setTotal(result.total);
+  useEffect(() => {
+    if (!allowed || !organizationId || !accessToken) return;
+    let cancelled = false;
+    void loadRows(section, organizationId, accessToken, page)
+      .then((data) => {
+        if (!cancelled) setResult({ key: requestKey, ...data, error: false });
       })
       .catch(() => {
-        if (!cancelled) setError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setResult({ key: requestKey, rows: [], error: true });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [allowed, organizationId, accessToken, section, generation]);
+  }, [allowed, organizationId, accessToken, section, page, requestKey]);
+
+  async function updateTask(row: Row, status: "in_progress" | "completed") {
+    if (
+      savingRef.current ||
+      section !== "tasks" ||
+      !row.task ||
+      !canUpdateOwnTask(user, row.task) ||
+      !organizationId ||
+      !accessToken
+    )
+      return;
+    savingRef.current = true;
+    setSaving(row.id);
+    setActionError(false);
+    try {
+      await apiRequest<Task>(
+        "/organizations/" +
+          encodeURIComponent(organizationId) +
+          "/tasks/" +
+          encodeURIComponent(row.id),
+        {
+          method: "PATCH",
+          accessToken,
+          body: JSON.stringify({ status }),
+        },
+      );
+      reload();
+    } catch {
+      setActionError(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(null);
+    }
+  }
+
+  function confirmComplete(row: Row) {
+    Alert.alert("השלמת משימה", "המשימה תועבר לארכיון לאחר השלמתה.", [
+      { text: "ביטול", style: "cancel" },
+      { text: "השלמה", onPress: () => void updateTask(row, "completed") },
+    ]);
+  }
 
   if (!allowed) return <RestrictedScreen />;
 
   return (
     <View style={styles.container}>
       <ScreenTitle style={styles.rtl}>{sectionLabels[section]}</ScreenTitle>
+      {actionError ? (
+        <Text style={styles.rtl} accessibilityRole="alert">
+          עדכון המשימה נכשל. יש לנסות שוב.
+        </Text>
+      ) : null}
       {loading ? (
         <ActivityIndicator color={colors.primary} />
       ) : error ? (
         <Card>
-          <Text style={styles.rtl} accessibilityRole="alert">לא ניתן לטעון את הנתונים.</Text>
+          <Text style={styles.rtl} accessibilityRole="alert">
+            לא ניתן לטעון את הנתונים.
+          </Text>
           <Button label="ניסיון חוזר" onPress={reload} />
         </Card>
       ) : (
         <>
           <ScreenSubtitle style={styles.rtl}>
             {total !== undefined && total > rows.length
-              ? "מוצגות " + rows.length + " מתוך " + total + " רשומות"
+              ? "עמוד " + page + " · " + total + " רשומות בסך הכול"
               : rows.length + " רשומות"}
           </ScreenSubtitle>
           <FlatList
@@ -210,9 +282,42 @@ export function SectionScreen({
               <View style={styles.row}>
                 <Text style={styles.rowTitle}>{item.title}</Text>
                 {!!item.detail && <Text style={styles.rtl}>{item.detail}</Text>}
+                {item.task && canUpdateOwnTask(user, item.task) ? (
+                  <>
+                    {item.task.status !== "in_progress" ? (
+                      <Button
+                        label="תחילת טיפול"
+                        variant="secondary"
+                        disabled={saving !== null}
+                        onPress={() => void updateTask(item, "in_progress")}
+                      />
+                    ) : null}
+                    <Button
+                      label={saving === item.id ? "מעדכן…" : "השלמת משימה"}
+                      disabled={saving !== null}
+                      onPress={() => confirmComplete(item)}
+                    />
+                  </>
+                ) : null}
               </View>
             )}
           />
+          {total !== undefined && total > 100 ? (
+            <View style={styles.pagination}>
+              <Button
+                label="הקודם"
+                variant="secondary"
+                disabled={page <= 1}
+                onPress={() => setPage((p) => p - 1)}
+              />
+              <Button
+                label="הבא"
+                variant="secondary"
+                disabled={page * 100 >= total}
+                onPress={() => setPage((p) => p + 1)}
+              />
+            </View>
+          ) : null}
         </>
       )}
     </View>
@@ -222,6 +327,7 @@ export function SectionScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg, padding: spacing.md, gap: spacing.md },
   rtl: { textAlign: "right", color: colors.text },
+  pagination: { flexDirection: "row-reverse", justifyContent: "space-between", gap: spacing.sm },
   row: {
     backgroundColor: colors.bgPanel,
     borderBottomWidth: 1,

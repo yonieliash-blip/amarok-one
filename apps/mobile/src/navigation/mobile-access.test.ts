@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuthUser } from "@amarok-one/types";
-import { getMobileHome, getMobileSections } from "./mobile-access";
+import { canUpdateOwnTask, getMobileHome, getMobileSections } from "./mobile-access";
 
 function user(role: string, permissions: string[]): AuthUser {
   const primaryRole = { id: "role", slug: role, name: role };
@@ -70,5 +70,26 @@ describe("native mobile access", () => {
     ]);
     expect(getMobileHome(mixed)).toBe("restricted");
     expect(getMobileSections(mixed)).toEqual([]);
+  });
+});
+
+describe("native task permissions", () => {
+  it("only allows changing a permitted user's own incomplete tasks", () => {
+    const tech = user("technician", [
+      "my_service_calls:read",
+      "my_service_calls:write",
+      "tasks:read",
+      "tasks:write",
+    ]);
+    expect(canUpdateOwnTask(tech, { assignedToId: tech.id, status: "open" })).toBe(true);
+    expect(canUpdateOwnTask(tech, { assignedToId: "another", status: "open" })).toBe(false);
+    expect(canUpdateOwnTask(tech, { assignedToId: tech.id, status: "completed" })).toBe(false);
+    expect(
+      canUpdateOwnTask(
+        user("technician", ["my_service_calls:read", "my_service_calls:write", "tasks:read"]),
+        { assignedToId: tech.id, status: "open" },
+      ),
+    ).toBe(false);
+    expect(canUpdateOwnTask(null, { assignedToId: tech.id, status: "open" })).toBe(false);
   });
 });

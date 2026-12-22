@@ -7,7 +7,12 @@ import { LoginScreen } from "../screens/LoginScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { CurrentTaskScreen } from "../screens/CurrentTaskScreen";
 import { VisitScreen } from "../screens/VisitScreen";
-import { RoleHomeScreen, RestrictedScreen, SectionScreen, sectionLabels } from "../screens/RoleScreens";
+import {
+  RoleHomeScreen,
+  RestrictedScreen,
+  SectionScreen,
+  sectionLabels,
+} from "../screens/RoleScreens";
 import { getMobileHome, getMobileSections } from "./mobile-access";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
@@ -55,11 +60,7 @@ export function RootNavigator() {
           <>
             {home === "technician" ? (
               <>
-                <Stack.Screen
-                  name="Home"
-                  component={HomeScreen}
-                  options={{ title: "יום עבודה" }}
-                />
+                <Stack.Screen name="Home" component={HomeScreen} options={{ title: "יום עבודה" }} />
                 <Stack.Screen
                   name="CurrentTask"
                   component={CurrentTaskScreen}
