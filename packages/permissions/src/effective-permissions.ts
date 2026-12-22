@@ -1,4 +1,4 @@
-import { TENANT_PERMISSION_SLUGS, type PermissionSlug } from "./permissions.js";
+import { PERMISSIONS, TENANT_PERMISSION_SLUGS, type PermissionSlug } from "./permissions.js";
 import { ORGANIZATION_OWNER_ROLE_SLUG } from "./roles.js";
 import { expandEnabledModules, isModuleKey, type ModuleKey } from "./modules.js";
 
@@ -46,6 +46,17 @@ export function resolveEffectivePermissions(
 
   const enabledModules = normalizeEnabledModules(input.enabledModules);
   const permissions = expandEnabledModules(enabledModules);
+
+  // Core field staff can read and update their own assigned tasks. The task
+  // service enforces assignee scope; no task-management permission is added.
+  // Explicit module assignments remain authoritative for non-owner members.
+  if (input.primaryRoleSlug === "technician" && enabledModules.includes("core")) {
+    for (const permission of [PERMISSIONS.TASKS_READ, PERMISSIONS.TASKS_WRITE]) {
+      if (!permissions.includes(permission)) {
+        permissions.push(permission);
+      }
+    }
+  }
 
   return {
     permissions,
