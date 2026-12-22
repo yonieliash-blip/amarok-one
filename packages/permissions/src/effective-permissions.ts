@@ -44,24 +44,19 @@ export function resolveEffectivePermissions(
     };
   }
 
-  // A field technician must never inherit control-center privileges from an
-  // accidentally enabled management module. Personal task access is safe:
-  // the task service scopes reads and updates to the authenticated assignee.
-  if (input.primaryRoleSlug === "technician") {
-    const enabledModules = normalizeEnabledModules(input.enabledModules).filter(
-      (moduleKey) => moduleKey === "core",
-    );
-    const permissions = expandEnabledModules(enabledModules);
-
-    if (enabledModules.includes("core")) {
-      permissions.push(PERMISSIONS.TASKS_READ, PERMISSIONS.TASKS_WRITE);
-    }
-
-    return { permissions, enabledModules, isOrganizationOwner: false };
-  }
-
   const enabledModules = normalizeEnabledModules(input.enabledModules);
   const permissions = expandEnabledModules(enabledModules);
+
+  // Core field staff can read and update their own assigned tasks. The task
+  // service enforces assignee scope; no task-management permission is added.
+  // Explicit module assignments remain authoritative for non-owner members.
+  if (input.primaryRoleSlug === "technician" && enabledModules.includes("core")) {
+    for (const permission of [PERMISSIONS.TASKS_READ, PERMISSIONS.TASKS_WRITE]) {
+      if (!permissions.includes(permission)) {
+        permissions.push(permission);
+      }
+    }
+  }
 
   return {
     permissions,
