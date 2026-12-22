@@ -55,7 +55,8 @@ jobs:
           ROLLBACK;
           SQL
           echo '=== Verify Prisma recovery command availability ==='
-          compose run --rm --no-deps --no-build --entrypoint sh -v "$PWD/apps/api/prisma:/repair-prisma:ro" api -ec 'test -f /repair-prisma/migrations/20261006120000_chat_delete_task_archive/migration.sql; prisma migrate resolve --help >/dev/null' </dev/null
+          sudo -n docker image inspect amarok-one-staging-api:latest >/dev/null
+          compose run --rm --no-deps --entrypoint sh -v "$PWD/apps/api/prisma:/repair-prisma:ro" api -ec 'test -f /repair-prisma/migrations/20261006120000_chat_delete_task_archive/migration.sql; prisma migrate resolve --help >/dev/null' </dev/null
           echo '=== Create and validate private database backup ==='
           free_kb="$(df -Pk "$PWD" | awk 'NR==2 {print $4}')"
           test "$free_kb" -ge 1048576
@@ -156,7 +157,7 @@ jobs:
           SQL
           echo 'REPAIR_SQL_COMMITTED'
           echo '=== Register only the repaired migration using Prisma ==='
-          compose run --rm --no-deps --no-build --entrypoint sh -v "$PWD/apps/api/prisma:/repair-prisma:ro" api -ec 'prisma migrate resolve --applied 20261006120000_chat_delete_task_archive --schema=/repair-prisma/schema.prisma' </dev/null
+          compose run --rm --no-deps --entrypoint sh -v "$PWD/apps/api/prisma:/repair-prisma:ro" api -ec 'prisma migrate resolve --applied 20261006120000_chat_delete_task_archive --schema=/repair-prisma/schema.prisma' </dev/null
           echo '=== Verify resolution and protected counts ==='
           sql <<'SQL'
           BEGIN TRANSACTION READ ONLY;
