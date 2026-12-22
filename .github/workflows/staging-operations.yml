@@ -1,23 +1,23 @@
-name: Owner-approved API-only Staging switch
+name: Staging read-only role verification
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Replace API only after verified local recovery copy
+        description: Read-only role audit
         required: true
         type: choice
         options:
-          - approved_api_only_switch
+          - role_audit
 permissions:
   contents: read
 concurrency:
   group: staging-operations
   cancel-in-progress: false
 jobs:
-  switch:
-    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'approved_api_only_switch'
+  inspect:
+    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'role_audit'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     environment: staging
     steps:
       - name: Configure existing Staging SSH connection
@@ -29,115 +29,49 @@ jobs:
           printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
-      - name: Preserve and verify old API, then switch only the approved API
+      - name: Inspect role configuration, no password values or personal data
         run: |
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@staging.amarok-ce.com 'bash -s' <<'REMOTE'
           set -euo pipefail
-          umask 077
           cd /home/ubuntu/amarok-one
           test "$(git branch --show-current)" = main
           test "$(git rev-parse HEAD)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e
-          git diff --quiet HEAD -- apps/api infrastructure/staging
           compose() { sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml "$@"; }
-          sql() { compose exec -T postgres sh -ec 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000" psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh "$@"; }
-          old="$(compose ps -q api)"
-          web_before="$(compose ps -q web)"
-          db_before="$(compose ps -q postgres)"
-          test -n "$old" && test -n "$web_before" && test -n "$db_before"
-          test "$(sudo -n docker inspect --format '{{.Image}}' "$old")" = sha256:3145fa31d4c1f9ef183f6a5f653f2a571382130e7f49258150220e2e8e86a21c
-          test "$(sudo -n docker inspect --format '{{.State.Health.Status}}' "$old")" = healthy
-          test "$(sudo -n docker inspect --format '{{.Config.WorkingDir}}' "$old")" = /app
-          test "$(sudo -n docker inspect --format '{{json .Config.Entrypoint}}' "$old")" = '["/entrypoint.sh"]'
-          old_user="$(sudo -n docker inspect --format '{{.Config.User}}' "$old")"
-          test -z "$old_user" || test "$old_user" = root || test "$old_user" = 0
-          candidate=amarok-one-staging-api:latest
-          expected=sha256:1538e43abb647001cfa82ed0f2b4b5e118a95967e233b9e93f6fe29d60ee2c03
-          test "$(sudo -n docker image inspect --format '{{.Id}}' "$candidate")" = "$expected"
-          test "$(sha256sum apps/api/prisma/schema.prisma | cut -d' ' -f1)" = c0282d1c83c05783a63c59bc1135e29320e8a9def6eabb5e02c19f15f76771d6
-          test "$(curl -fsS --max-time 15 https://staging.amarok-ce.com/version.txt)" = 67f10367e8322b83a67fb9ce2d7cdcd8fbb5693e
-          curl -fsS --max-time 15 https://staging-api.amarok-ce.com/health | grep -q '"database":"connected"'
-          compose exec -T api node -e 'const u=new URL(process.env.DATABASE_URL); if(u.hostname!=="postgres"||u.pathname!=="/amarok_one"||(u.searchParams.get("schema")||"public")!=="public")process.exit(1)' </dev/null
-          echo 'VERIFIED_ACTIVE_STAGING_AND_CANDIDATE'
-          # Verify every migration in the exact source is already registered; never run an unreviewed pending migration.
-          sql -At -c "SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name" </dev/null > /tmp/amarok-api-applied-$$
-          for file in apps/api/prisma/migrations/*/migration.sql; do grep -Fxq "$(basename "$(dirname "$file")")" /tmp/amarok-api-applied-$$; done
-          test "$(sql -At -c "SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL" </dev/null)" = 0
-          test "$(sql -At -c 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL' </dev/null)" = 142
-          test "$(sql -At -c "SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL" </dev/null)" = 38
-          echo 'VERIFIED_NO_PENDING_MIGRATION_142_CUSTOMERS'
-          # Only the already-built image is allowed. No building or downloading on Staging.
-          compose up --help | grep -q -- '--no-build'
-          compose up --help | grep -q -- '--pull'
-          sudo -n docker run --rm --network none --entrypoint sh -e DATABASE_URL=postgresql://fixture:fixture@localhost:5432/fixture "$candidate" -ec 'test -x /entrypoint.sh; test "$(sha256sum /app/prisma/schema.prisma | cut -d" " -f1)" = c0282d1c83c05783a63c59bc1135e29320e8a9def6eabb5e02c19f15f76771d6; prisma validate --schema=/app/prisma/schema.prisma' </dev/null
-          echo 'VERIFIED_CANDIDATE_SCHEMA'
-          # A previously deleted image ID is not a usable rollback. Export only the running API root filesystem.
-          # Docker export does not include mounted database volumes or container environment configuration.
-          test "$(sudo -n docker inspect --format '{{len .Mounts}}' "$old")" = 0
-          free_kb="$(df -Pk "$PWD" | awk 'NR==2 {print $4}')"
-          test "$free_kb" -ge 3145728
-          mkdir -p backups
-          test ! -L backups
-          backup_dir="$(mktemp -d "$PWD/backups/staging-api-rollback-20261222.XXXXXX")"
-          chmod 700 "$backup_dir"
-          archive="$backup_dir/api-rootfs.tar"
-          rollback="amarok-one-staging-api:rollback-20261222-$(basename "$backup_dir" | cut -d. -f2)"
-          candidate_tag=amarok-one-staging-api:verified-851fbdde
-          sudo -n docker image tag "$expected" "$candidate_tag"
-          old_digest="$(sudo -n docker exec "$old" sh -ec 'cd /app; { find dist prisma -type f | sort | xargs sha256sum; sha256sum /entrypoint.sh package.json; } | sha256sum | cut -d" " -f1')"
-          test -n "$old_digest"
-          sudo -n docker export "$old" > "$archive"
-          chmod 600 "$archive"
-          test -s "$archive"
-          tar -tf "$archive" > "$backup_dir/file-list.txt"
-          grep -Eq '^(\./)?app/dist/index\.js$' "$backup_dir/file-list.txt"
-          grep -Eq '^(\./)?entrypoint\.sh$' "$backup_dir/file-list.txt"
-          sha256sum "$archive" > "$backup_dir/sha256.txt"
-          sha256sum -c "$backup_dir/sha256.txt"
-          sudo -n docker import --change 'WORKDIR /app' --change 'ENV NODE_ENV=production' --change 'ENTRYPOINT ["/entrypoint.sh"]' --change 'EXPOSE 3000' "$archive" "$rollback" >/dev/null
-          restored_digest="$(sudo -n docker run --rm --network none --entrypoint sh "$rollback" -ec 'cd /app; { find dist prisma -type f | sort | xargs sha256sum; sha256sum /entrypoint.sh package.json; } | sha256sum | cut -d" " -f1' </dev/null)"
-          test "$old_digest" = "$restored_digest"
-          sudo -n docker run --rm --network none --entrypoint sh "$rollback" -ec 'test -x /entrypoint.sh; test -s /app/dist/index.js; node --version; cd /app; node -e "require(\"@prisma/client\")"; prisma --version >/dev/null' </dev/null
-          test "$(sudo -n docker image inspect --format '{{json .Config.Entrypoint}}' "$rollback")" = '["/entrypoint.sh"]'
-          echo "VERIFIED_ROLLBACK_ARCHIVE=$archive"
-          echo "VERIFIED_ROLLBACK_IMAGE=$rollback"
-          echo "ROLLBACK_ARCHIVE_BYTES=$(wc -c < "$archive")"
-          # Refuse any unexpected state change while preparing recovery.
-          test "$(compose ps -q api)" = "$old"
-          test "$(compose ps -q web)" = "$web_before"
-          test "$(compose ps -q postgres)" = "$db_before"
-          test "$(sudo -n docker image inspect --format '{{.Id}}' "$candidate")" = "$expected"
-          test "$(sql -At -c 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL' </dev/null)" = 142
-          test "$(sql -At -c "SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL" </dev/null)" = 0
-          health() {
-            for i in $(seq 1 24); do
-              cid="$(compose ps -q api)"
-              if [ -n "$cid" ] && [ "$(sudo -n docker inspect --format '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)" = healthy ] &&
-                curl -fsS --max-time 5 https://staging-api.amarok-ce.com/health | grep -q '"database":"connected"'; then return 0; fi
-              sleep 5
-            done
-            return 1
-          }
-          echo 'BEGIN_APPROVED_API_ONLY_SWITCH'
-          if compose up -d --no-deps --no-build --pull never --force-recreate api </dev/null && health &&
-            test "$(sudo -n docker inspect --format '{{.Image}}' "$(compose ps -q api)")" = "$expected" &&
-            test "$(compose ps -q web)" = "$web_before" && test "$(compose ps -q postgres)" = "$db_before" &&
-            test "$(sql -At -c 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL' </dev/null)" = 142 &&
-            test "$(sql -At -c "SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL" </dev/null)" = 0; then
-            echo 'API_SWITCH_VERIFIED'
-            printf 'ACTIVE_API_IMAGE='
-            sudo -n docker inspect --format '{{.Image}}' "$(compose ps -q api)"
-            curl -fsS --max-time 15 https://staging-api.amarok-ce.com/health
-            printf '\n'
-            curl -fsS --max-time 15 https://staging.amarok-ce.com/health
-            printf '\nWEB_AND_DATABASE_CONTAINERS_UNCHANGED\n'
-          else
-            echo 'API_SWITCH_FAILED_STARTING_VERIFIED_ROLLBACK'
-            sudo -n docker image tag "$rollback" "$candidate"
-            if compose up -d --no-deps --no-build --pull never --force-recreate api </dev/null && health; then
-              echo 'API_ROLLBACK_HEALTH_VERIFIED'
-            else
-              echo 'API_ROLLBACK_NOT_VERIFIED'
-            fi
-            exit 1
-          fi
+          echo '=== Verify live API ==='
+          curl -fsS --max-time 10 https://staging-api.amarok-ce.com/health
+          printf '\n'
+          echo '=== Role and module audit, no identifiers or personal data returned ==='
+          compose exec -T postgres sh -ec 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000" psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+          BEGIN TRANSACTION READ ONLY;
+          WITH targets(label,pattern) AS (VALUES
+          ('manager','(^|[^a-z])(yonathan|jonathan|yonatan|yoni)([^a-z]|$)|יונתן|יהונתן|יוני'),
+          ('office','(^|[^a-z])mor([^a-z]|$)|^מור($| )'),
+          ('technician','(^|[^a-z])daniel([^a-z]|$)|דניאל')),
+          matched AS (
+           SELECT t.label,u.id,u."isActive",u."deletedAt",u."passwordHash" IS NOT NULL AS has_password
+           FROM targets t JOIN public.users u ON (lower(u."displayName") ~ t.pattern OR lower(split_part(u.email,'@',1)) ~ t.pattern)
+          )
+          SELECT t.label, count(DISTINCT m.id) AS matched_accounts,
+           count(DISTINCT m.id) FILTER(WHERE m."deletedAt" IS NULL AND m."isActive") AS active_accounts,
+           count(DISTINCT m.id) FILTER(WHERE m."deletedAt" IS NULL AND m."isActive" AND m.has_password) AS login_configured
+          FROM targets t LEFT JOIN matched m ON m.label=t.label GROUP BY t.label ORDER BY t.label;
+          WITH targets(label,pattern) AS (VALUES
+          ('manager','(^|[^a-z])(yonathan|jonathan|yonatan|yoni)([^a-z]|$)|יונתן|יהונתן|יוני'),
+          ('office','(^|[^a-z])mor([^a-z]|$)|^מור($| )'),
+          ('technician','(^|[^a-z])daniel([^a-z]|$)|דניאל'))
+          SELECT t.label,r.slug AS primary_role, (m."isOrganizationOwner" OR r."isOwner" OR r.slug='organization-owner') AS effective_owner,
+          COALESCE(string_agg(DISTINCT a."moduleKey",',' ORDER BY a."moduleKey") FILTER(WHERE a.enabled),'') AS configured_modules,
+          count(DISTINCT m.id) AS memberships
+          FROM targets t JOIN public.users u ON (lower(u."displayName") ~ t.pattern OR lower(split_part(u.email,'@',1)) ~ t.pattern)
+          JOIN public.organization_members m ON m."userId"=u.id
+          JOIN public.roles r ON r.id=m."primaryRoleId"
+          JOIN public.organizations o ON o.id=m."organizationId"
+          LEFT JOIN public.member_module_access a ON a."organizationMemberId"=m.id AND a."organizationId"=m."organizationId"
+          WHERE u."deletedAt" IS NULL AND u."isActive" AND m."deletedAt" IS NULL AND m.status='ACTIVE' AND r."deletedAt" IS NULL AND o."deletedAt" IS NULL
+          GROUP BY t.label,r.slug,(m."isOrganizationOwner" OR r."isOwner" OR r.slug='organization-owner') ORDER BY t.label,r.slug;
+          SELECT count(*) AS active_customers FROM public.customers WHERE "deletedAt" IS NULL;
+          SELECT count(*) AS unresolved_migrations FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL;
+          ROLLBACK;
+          SQL
+          echo 'ROLE_AUDIT_COMPLETE'
           REMOTE
