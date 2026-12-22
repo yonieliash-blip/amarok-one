@@ -1,45 +1,56 @@
-name: Isolated exact-main image verification
+name: Staging active API image verification
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Build and verify images on ephemeral GitHub runners only
-        type: choice
+        description: Read-only image audit
         required: true
+        type: choice
         options:
-          - isolated_image_build
+          - api_image_audit
 permissions:
   contents: read
+concurrency:
+  group: staging-operations
+  cancel-in-progress: false
 jobs:
-  image:
-    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'isolated_image_build'
+  inspect:
+    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'api_image_audit'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [api, web]
+    timeout-minutes: 5
+    environment: staging
     steps:
-      - name: Check out exact approved main source
-        uses: actions/checkout@v4
-        with:
-          ref: 851fbdde82cde6f4a24df533ce5cc2f49918222e
-          persist-credentials: false
-      - name: Verify source and build locally; no push or deploy
+      - name: Configure existing Staging SSH connection
         env:
-          COMPONENT: ${{ matrix.component }}
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
         run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Read image identity only, no deployment or changes
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@staging.amarok-ce.com 'bash -s' <<'REMOTE'
           set -euo pipefail
+          cd /home/ubuntu/amarok-one
+          test "$(git branch --show-current)" = main
           test "$(git rev-parse HEAD)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e
-          case "$COMPONENT" in
-            api)
-              docker build -f infrastructure/docker/Dockerfile.api -t amarok-api-fixture .
-              docker run --rm --network none --entrypoint sh -e DATABASE_URL=postgresql://fixture:fixture@localhost:5432/fixture amarok-api-fixture -ec 'prisma validate --schema=./prisma/schema.prisma'
-              ;;
-            web)
-              docker build -f infrastructure/docker/Dockerfile.web --build-arg VITE_API_URL=https://staging-api.amarok-ce.com --build-arg BUILD_SHA=851fbdde82cde6f4a24df533ce5cc2f49918222e -t amarok-web-fixture .
-              docker run --rm --network none --entrypoint sh amarok-web-fixture -ec 'test -s /usr/share/nginx/html/index.html; test "$(cat /usr/share/nginx/html/version.txt)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e; nginx -t'
-              ;;
-            *) exit 1 ;;
-          esac
-          echo "ISOLATED_IMAGE_VERIFIED=$COMPONENT"
+          compose() { sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml "$@"; }
+          echo '=== Active API schema compared to main ==='
+          printf 'MAIN_SCHEMA_SHA256='
+          sha256sum apps/api/prisma/schema.prisma | cut -d' ' -f1
+          printf 'RUNNING_SCHEMA_SHA256='
+          compose exec -T api sh -ec 'sha256sum /app/prisma/schema.prisma | cut -d" " -f1' </dev/null
+          echo '=== Running and prepared API image metadata ==='
+          running="$(compose ps -q api)"
+          test -n "$running"
+          sudo -n docker inspect --format 'RUNNING_IMAGE_ID={{.Image}} CREATED={{.Created}}' "$running"
+          sudo -n docker image inspect --format 'PREPARED_IMAGE_ID={{.Id}} CREATED={{.Created}} SIZE={{.Size}} REPO_DIGESTS={{json .RepoDigests}}' amarok-one-staging-api:latest
+          sudo -n docker image inspect --format 'RUNNING_IMAGE_AVAILABLE={{.Id}} SIZE={{.Size}}' "$(sudo -n docker inspect --format '{{.Image}}' "$running")"
+          echo '=== Current migration source in active API ==='
+          compose exec -T api sh -ec 'if test -f /app/prisma/migrations/20261006120000_chat_delete_task_archive/migration.sql; then echo RUNNING_HAS_LATEST_MIGRATION=yes; else echo RUNNING_HAS_LATEST_MIGRATION=no; fi' </dev/null
+          echo '=== Public web version ==='
+          curl -fsS --max-time 15 https://staging.amarok-ce.com/version.txt
+          printf '\nIMAGE_AUDIT_COMPLETE\n'
+          REMOTE
