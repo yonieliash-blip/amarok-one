@@ -351,6 +351,7 @@ export function HomeScreen({ navigation }: Props) {
         <Button
           label="המשימות שלי"
           variant="secondary"
+          disabled={!workDayActive}
           onPress={() => navigation.navigate("Section", { section: "tasks" })}
         />
       ) : null}

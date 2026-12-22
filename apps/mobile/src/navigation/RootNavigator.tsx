@@ -13,7 +13,8 @@ import {
   SectionScreen,
   sectionLabels,
 } from "../screens/RoleScreens";
-import { getMobileHome, getMobileSections } from "./mobile-access";
+import { NewServiceCallScreen } from "../screens/NewServiceCallScreen";
+import { canCreateMobileServiceCall, getMobileHome, getMobileSections } from "./mobile-access";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -85,6 +86,13 @@ export function RootNavigator() {
                 name="Restricted"
                 component={RestrictedScreen}
                 options={{ title: "גישה מוגבלת" }}
+              />
+            )}
+            {canCreateMobileServiceCall(user) && (
+              <Stack.Screen
+                name="NewServiceCall"
+                component={NewServiceCallScreen}
+                options={{ title: "פתיחת קריאת שירות" }}
               />
             )}
             {sections.length > 0 && (

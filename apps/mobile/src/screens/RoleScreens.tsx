@@ -3,12 +3,13 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Pressable,
   RefreshControl,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type {
   NativeStackNavigationProp,
   NativeStackScreenProps,
@@ -16,9 +17,12 @@ import type {
 import type { Customer, Equipment, ServiceCall, Task } from "@amarok-one/types";
 import { useAuth } from "../auth/AuthContext";
 import { apiRequest } from "../api/client";
+import { getCurrentWorkDay, startWorkDay, endWorkDay, type WorkDay } from "../api/attendance";
+import { captureClockLocation } from "../location/clock-location";
 import { Button, Card, ScreenSubtitle, ScreenTitle } from "../components/ui";
 import { colors, spacing } from "../theme";
 import {
+  canCreateMobileServiceCall,
   canUpdateOwnTask,
   getMobileHome,
   getMobileSections,
@@ -139,27 +143,120 @@ export function RestrictedScreen() {
 
 export function RoleHomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { user, logout } = useAuth();
+  const { user, accessToken, logout } = useAuth();
   const home = getMobileHome(user);
-  if (home !== "manager" && home !== "office") return <RestrictedScreen />;
+  const org = user?.organization.id;
+  const [clock, setClock] = useState<{ org: string; day: WorkDay | null }>();
+  const [busy, setBusy] = useState(false);
+  const [clockError, setClockError] = useState(false);
+  const clockRef = useRef(false);
+  const ready = clock?.org === org && !!clock;
+  const active = ready && clock.day?.status === "ACTIVE" && !clock.day.endedAt;
 
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      if (org && accessToken) {
+        void getCurrentWorkDay(org, accessToken)
+          .then((day) => {
+            if (!cancelled) {
+              setClock({ org, day });
+              setClockError(false);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setClock(undefined);
+              setClockError(true);
+            }
+          });
+      }
+      return () => {
+        cancelled = true;
+      };
+    }, [org, accessToken]),
+  );
+
+  async function toggleWorkDay() {
+    if (!org || !accessToken || clockRef.current) return;
+    clockRef.current = true;
+    setBusy(true);
+    setClockError(false);
+    try {
+      const day = await getCurrentWorkDay(org, accessToken);
+      const actualActive = day?.status === "ACTIVE" && !day.endedAt;
+      if (actualActive !== active) {
+        setClock({ org, day });
+        return;
+      }
+      const location = await captureClockLocation().catch(() => null);
+      const result = active
+        ? await endWorkDay(org, accessToken, location)
+        : await startWorkDay(org, accessToken, location);
+      setClock({ org, day: result });
+    } catch {
+      setClockError(true);
+      setClock(undefined);
+    } finally {
+      clockRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (home !== "manager" && home !== "office") return <RestrictedScreen />;
   return (
     <View style={styles.container}>
+      <View style={styles.pagination}>
+        <Button label="יציאה" variant="secondary" onPress={() => void logout()} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={active ? "סיום יום עבודה" : "תחילת יום עבודה"}
+          onPress={() => void toggleWorkDay()}
+          disabled={!ready || busy}
+          style={[
+            styles.clockButton,
+            { backgroundColor: active ? colors.error : colors.success },
+            (!ready || busy) && { opacity: 0.5 },
+          ]}
+        >
+          {busy ? (
+            <ActivityIndicator color="#ffffff" />
+          ) : (
+            <Text style={styles.clockLabel}>{active ? "סיום יום עבודה" : "תחילת יום עבודה"}</Text>
+          )}
+        </Pressable>
+      </View>
       <ScreenTitle style={styles.rtl}>
         {home === "manager" ? "ניהול מערכת" : "ניהול משרד"}
       </ScreenTitle>
       <ScreenSubtitle style={styles.rtl}>{user?.displayName}</ScreenSubtitle>
+      {clockError ? (
+        <Text style={styles.rtl} accessibilityRole="alert">
+          לא ניתן לאמת את יום העבודה. יש לפתוח את המסך מחדש.
+        </Text>
+      ) : !ready ? (
+        <ActivityIndicator color={colors.primary} />
+      ) : !active ? (
+        <Text style={styles.rtl}>לחץ על תחילת יום עבודה כדי להפעיל את המערכת.</Text>
+      ) : null}
       <Card>
+        {canCreateMobileServiceCall(user) && (
+          <Button
+            label="פתיחת שירות חדשה"
+            disabled={!active || busy}
+            onPress={() => navigation.navigate("NewServiceCall")}
+          />
+        )}
         {getMobileSections(user).map((section) => (
           <Button
             key={section}
             label={sectionLabels[section]}
             variant="secondary"
+            disabled={!active || busy}
             onPress={() => navigation.navigate("Section", { section })}
           />
         ))}
       </Card>
-      <Button label="יציאה" variant="secondary" onPress={() => void logout()} />
     </View>
   );
 }
@@ -220,6 +317,8 @@ export function SectionScreen({ route }: NativeStackScreenProps<RootStackParamLi
     setSaving(row.id);
     setActionError(false);
     try {
+      const day = await getCurrentWorkDay(organizationId, accessToken);
+      if (day?.status !== "ACTIVE" || day.endedAt) throw new Error("Work day not active");
       await apiRequest<Task>(
         "/organizations/" +
           encodeURIComponent(organizationId) +
@@ -327,7 +426,20 @@ export function SectionScreen({ route }: NativeStackScreenProps<RootStackParamLi
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg, padding: spacing.md, gap: spacing.md },
   rtl: { textAlign: "right", color: colors.text },
-  pagination: { flexDirection: "row-reverse", justifyContent: "space-between", gap: spacing.sm },
+  pagination: {
+    flexDirection: "row-reverse",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+    alignItems: "center",
+  },
+  clockButton: {
+    minHeight: 42,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clockLabel: { fontSize: 14, fontWeight: "700", color: "#ffffff" },
   row: {
     backgroundColor: colors.bgPanel,
     borderBottomWidth: 1,

@@ -65,3 +65,18 @@ export function canUpdateOwnTask(
     user.permissions.some((p) => p.slug === "tasks:write" || p.slug === "tasks:manage")
   );
 }
+
+export function canCreateMobileServiceCall(user: AuthUser | null): boolean {
+  const granted = new Set(user?.permissions.map((p) => p.slug) ?? []);
+  return (
+    getMobileHome(user) === "manager" &&
+    [
+      "service_calls:read",
+      "service_calls:write",
+      "customers:read",
+      "equipment:read",
+      "my_attendance:read",
+      "my_attendance:write",
+    ].every((p) => granted.has(p))
+  );
+}

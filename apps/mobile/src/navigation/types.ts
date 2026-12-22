@@ -6,6 +6,7 @@ export type RootStackParamList = {
   CurrentTask: undefined;
   Visit: { serviceCallId: string; title: string };
   ManagerHome: undefined;
+  NewServiceCall: undefined;
   OfficeHome: undefined;
   Section: { section: MobileSection };
   Restricted: undefined;
