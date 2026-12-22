@@ -1,13 +1,7 @@
-# Retriggered for staging TestFlight build 20.
-name: Build staging TestFlight
+name: Retry existing Staging iOS build 23
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/build-staging-testflight.yml
 
 permissions:
   contents: read
@@ -17,34 +11,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-submit:
-    name: Build and submit staging iOS app
+  submit:
+    if: github.ref == 'refs/heads/ops/retry-testflight-build23-20261222'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     env:
       EXPO_PUBLIC_API_URL: https://staging-api.amarok-ce.com
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-
+      EXPECTED_BUILD_ID: 41dead85-1011-4128-bfd9-c18c694a8cdb
+      EXPECTED_COMMIT: 00d08c836078338b97ad058ff289776b9bbe8222
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
       - name: Enable pinned pnpm version
         run: |
           corepack enable
           corepack prepare pnpm@10.12.4 --activate
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Verify staging release configuration
+      - name: Verify Staging and submission identity
         run: pnpm --filter @amarok-one/mobile release:check:ios:staging
-
-      - name: Build and submit to TestFlight
+      - name: Verify exact previously built iOS artifact
         working-directory: apps/mobile
-        run: pnpm dlx eas-cli@24 build --platform ios --profile production --non-interactive --auto-submit --wait
+        run: |
+          set -euo pipefail
+          pnpm dlx eas-cli@24 build:view "$EXPECTED_BUILD_ID" --json > "$RUNNER_TEMP/build23.json"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import assert from "node:assert/strict";
+            const b=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/build23.json","utf8"));
+            assert.equal(b.id,process.env.EXPECTED_BUILD_ID);
+            assert.equal(b.status,"FINISHED");
+            assert.equal(b.platform,"IOS");
+            assert.equal(String(b.appBuildVersion),"23");
+            assert.equal(b.appVersion,"1.0.0");
+            assert.equal(b.gitCommitHash,process.env.EXPECTED_COMMIT);
+            console.log("VERIFIED_EXISTING_BUILD="+b.id+" version="+b.appVersion+" build="+b.appBuildVersion);
+          '
+      - name: Submit existing Build 23 to TestFlight without rebuilding
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          pnpm dlx eas-cli@24 submit --platform ios --profile production --id "$EXPECTED_BUILD_ID" --non-interactive --wait
+          echo 'BUILD23_SUBMISSION_COMPLETED'
