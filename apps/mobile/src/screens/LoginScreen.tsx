@@ -49,9 +49,9 @@ export function LoginScreen() {
         <View style={styles.brandBlock}>
           <BrandMark />
           <View style={styles.brandCopy}>
-            <Eyebrow>{brand.fieldAppName}</Eyebrow>
+            <Eyebrow>ניהול שירות ותפעול</Eyebrow>
             <ScreenTitle>{brand.productName}</ScreenTitle>
-            <ScreenSubtitle>ימי עבודה, קריאות שירות וביקורי שטח – במקום אחד.</ScreenSubtitle>
+            <ScreenSubtitle>ניהול, משרד ועבודת שטח – במקום אחד.</ScreenSubtitle>
           </View>
         </View>
 
