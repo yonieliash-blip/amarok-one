@@ -24,7 +24,7 @@ jobs:
           POSTGRES_PASSWORD: fixture-only
           POSTGRES_DB: fixture
         options: >-
-          --health-cmd 'pg_isready -U fixture -d fixture'
+          --health-cmd "pg_isready -U fixture -d fixture"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
