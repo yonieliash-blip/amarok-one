@@ -1,62 +1,45 @@
-name: Staging deployment readiness audit
+name: Isolated exact-main image verification
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Read-only deployment preflight
-        required: true
+        description: Build and verify images on ephemeral GitHub runners only
         type: choice
+        required: true
         options:
-          - deployment_readiness_audit
+          - isolated_image_build
 permissions:
   contents: read
-concurrency:
-  group: staging-operations
-  cancel-in-progress: false
 jobs:
-  inspect:
-    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'deployment_readiness_audit'
+  image:
+    if: github.ref == 'refs/heads/diagnostic/staging-migration-20261222' && inputs.operation == 'isolated_image_build'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: staging
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [api, web]
     steps:
-      - name: Configure existing Staging SSH connection
+      - name: Check out exact approved main source
+        uses: actions/checkout@v4
+        with:
+          ref: 851fbdde82cde6f4a24df533ce5cc2f49918222e
+          persist-credentials: false
+      - name: Verify source and build locally; no push or deploy
         env:
-          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
-          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          COMPONENT: ${{ matrix.component }}
         run: |
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
-          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
-      - name: Verify active Staging history and available disk without changes
-        run: |
-          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@staging.amarok-ce.com 'bash -s' <<'REMOTE'
           set -euo pipefail
-          cd /home/ubuntu/amarok-one
-          test "$(git branch --show-current)" = main
-          echo "SERVER_HEAD=$(git rev-parse HEAD)"
-          git status --short --untracked-files=no
-          echo '=== Main migration file checksums ==='
-          for file in apps/api/prisma/migrations/*/migration.sql; do printf '%s ' "$(basename "$(dirname "$file")")"; sha256sum "$file" | cut -d' ' -f1; done
-          echo '=== Disk availability ==='
-          df -h /home/ubuntu/amarok-one
-          echo '=== Running containers ==='
-          sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml ps
-          echo '=== Applied database migration history ==='
-          sudo -n docker compose --env-file infrastructure/staging/staging.env -f infrastructure/staging/docker-compose.yml exec -T postgres sh -ec 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000" psql -X -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-          BEGIN TRANSACTION READ ONLY;
-          SET LOCAL statement_timeout='15s';
-          SELECT current_database() AS db, current_setting('transaction_read_only') AS read_only;
-          SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name;
-          SELECT count(*) AS unresolved_migrations FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL;
-          SELECT count(*) AS active_customers FROM public.customers WHERE "deletedAt" IS NULL;
-          SELECT count(*) AS management_permission FROM public.permissions WHERE slug='messages:manage';
-          ROLLBACK;
-          SQL
-          echo '=== Health ==='
-          curl -fsS --max-time 15 https://staging-api.amarok-ce.com/health
-          printf '\n'
-          curl -fsS --max-time 15 https://staging.amarok-ce.com/health
-          printf '\nAUDIT_COMPLETE\n'
-          REMOTE
+          test "$(git rev-parse HEAD)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e
+          case "$COMPONENT" in
+            api)
+              docker build -f infrastructure/docker/Dockerfile.api -t amarok-api-fixture .
+              docker run --rm --network none --entrypoint sh -e DATABASE_URL=postgresql://fixture:fixture@localhost:5432/fixture amarok-api-fixture -ec 'prisma validate --schema=./prisma/schema.prisma'
+              ;;
+            web)
+              docker build -f infrastructure/docker/Dockerfile.web --build-arg VITE_API_URL=https://staging-api.amarok-ce.com --build-arg BUILD_SHA=851fbdde82cde6f4a24df533ce5cc2f49918222e -t amarok-web-fixture .
+              docker run --rm --network none --entrypoint sh amarok-web-fixture -ec 'test -s /usr/share/nginx/html/index.html; test "$(cat /usr/share/nginx/html/version.txt)" = 851fbdde82cde6f4a24df533ce5cc2f49918222e; nginx -t'
+              ;;
+            *) exit 1 ;;
+          esac
+          echo "ISOLATED_IMAGE_VERIFIED=$COMPONENT"
