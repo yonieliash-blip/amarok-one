@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { AuthSession, AuthUser } from "@amarok-one/types";
-import { isAssignedServiceCallsOnly } from "@amarok-one/permissions";
+import { getMobileHome } from "../navigation/mobile-access";
 import { loginRequest, logoutRequest, refreshSessionRequest } from "../api/auth";
 import { clearSessionStorage, persistSession, readRefreshToken } from "./session-storage";
 
@@ -24,10 +24,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-
-function permissionSlugs(user: AuthUser | null): string[] {
-  return user?.permissions.map((permission) => permission.slug) ?? [];
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
@@ -71,8 +67,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string, organizationSlug?: string) => {
     const session = await loginRequest({ email, password, organizationSlug });
-    if (!isAssignedServiceCallsOnly(permissionSlugs(session.user))) {
-      throw new Error("האפליקציה מיועדת לטכנאי שטח בלבד.");
+    if (getMobileHome(session.user) === "restricted") {
+      await logoutRequest(session.accessToken, session.refreshToken).catch(() => undefined);
+      throw new Error("אין לחשבון הרשאה לממשק המובייל. יש לפנות למנהל המערכת.");
     }
     await persistSession(session);
     setUser(session.user);
@@ -103,7 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessToken,
       login,
       logout,
-      isTechnician: isAssignedServiceCallsOnly(permissionSlugs(user)),
+      isTechnician: getMobileHome(user) === "technician",
     }),
     [status, user, accessToken, login, logout],
   );
