@@ -19,7 +19,7 @@ jobs:
       - name: Check out exact technician scope candidate
         uses: actions/checkout@v4
         with:
-          ref: 40e54180bc4c11d8146eb3631883cf48640e778e
+          ref: 1065d01c802dad45c4c6f991cbe4ac66d377905e
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -27,7 +27,7 @@ jobs:
       - name: Install pinned dependencies
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 40e54180bc4c11d8146eb3631883cf48640e778e
+          test "$(git rev-parse HEAD)" = 1065d01c802dad45c4c6f991cbe4ac66d377905e
           corepack enable
           corepack prepare pnpm@10.12.4 --activate
           pnpm install --frozen-lockfile
