@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp, NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { Customer, Equipment, ServiceCall, Task } from "@amarok-one/types";
 import { useAuth } from "../auth/AuthContext";
 import { apiRequest } from "../api/client";
@@ -112,9 +113,8 @@ export function RestrictedScreen() {
   );
 }
 
-export function RoleHomeScreen({
-  navigation,
-}: NativeStackScreenProps<RootStackParamList, "ManagerHome" | "OfficeHome">) {
+export function RoleHomeScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { user, logout } = useAuth();
   const home = getMobileHome(user);
   if (home !== "manager" && home !== "office") return <RestrictedScreen />;
