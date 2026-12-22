@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import type { ServiceCall } from "@amarok-one/types";
 import { useAuth } from "../auth/AuthContext";
+import { getMobileSections } from "../navigation/mobile-access";
 import { listMyServiceCalls } from "../api/service-calls";
 import { isApiRequestError } from "../api/client";
 import {
@@ -345,6 +346,14 @@ export function HomeScreen({ navigation }: Props) {
           </>
         )}
       </Card>
+
+      {getMobileSections(user).includes("tasks") ? (
+        <Button
+          label="המשימות שלי"
+          variant="secondary"
+          onPress={() => navigation.navigate("Section", { section: "tasks" })}
+        />
+      ) : null}
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
