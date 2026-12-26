@@ -14,6 +14,7 @@ import {
 } from "./pages/dashboard/dashboard-routes";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
+import { PasswordRecoveryPage } from "./pages/PasswordRecoveryPage";
 import { ModulePlaceholderPage } from "./pages/ModulePlaceholderPage";
 import { UnauthorizedPage } from "./pages/UnauthorizedPage";
 import { MyServiceCallsPage } from "./pages/my/MyServiceCallsPage";
@@ -61,6 +62,7 @@ export function App() {
     <BrowserRouter>
       <AuthProvider>
         <Routes>
+          <Route path="/password-recovery" element={<PasswordRecoveryPage />} />
           <Route element={<PublicRoute />}>
             <Route path="/login" element={<LoginPage />} />
           </Route>

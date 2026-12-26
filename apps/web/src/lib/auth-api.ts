@@ -54,3 +54,20 @@ export async function healthRequest(): Promise<{ status: string }> {
   const response = await apiRequest<{ status: string; database?: string }>("/health");
   return { status: response.data.status };
 }
+
+export async function requestPasswordRecovery(email: string): Promise<void> {
+  await apiRequest<void>("/auth/password-recovery/request", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function completePasswordRecoveryRequest(
+  token: string,
+  password: string,
+): Promise<void> {
+  await apiRequest<void>("/auth/password-recovery/complete", {
+    method: "POST",
+    body: JSON.stringify({ token, password }),
+  });
+}
