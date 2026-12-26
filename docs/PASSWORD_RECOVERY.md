@@ -10,6 +10,8 @@ This self-service feature does not change any account until an authorized user r
   - PASSWORD_RECOVERY_SECRET: independently generated, cryptographically random, at least 32 characters; not either JWT secret.
   - PASSWORD_RECOVERY_FROM_EMAIL: verified sender.
   - PASSWORD_RECOVERY_WEB_ORIGIN=https://staging.amarok-ce.com.
+  - PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID and PASSWORD_RECOVERY_AWS_SECRET_ACCESS_KEY: the dedicated SES identity; both required. The recovery client must not use the shared S3 identity. Keep existing AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY unchanged.
+  - During the limited pilot, the IAM policy restricts sending to the approved mailbox; do not broaden recipients or enable for other users until separately reviewed.
 - Preserve existing Staging configuration and customer data. No database migration is required. Do not change DNS without separate authorization.
 
 ## Security behavior
