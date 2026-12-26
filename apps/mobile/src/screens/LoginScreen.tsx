@@ -108,8 +108,8 @@ export function LoginScreen() {
               variant="secondary"
               disabled={loading}
               onPress={() => {
-                void Linking.openURL("https://staging.amarok-ce.com/password-recovery").catch(
-                  () => setError("לא ניתן לפתוח את מסך שחזור הסיסמה. נסו דרך הדפדפן."),
+                void Linking.openURL("https://staging.amarok-ce.com/password-recovery").catch(() =>
+                  setError("לא ניתן לפתוח את מסך שחזור הסיסמה. נסו דרך הדפדפן."),
                 );
               }}
             />
