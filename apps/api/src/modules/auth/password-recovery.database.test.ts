@@ -126,7 +126,7 @@ describe.skipIf(!enabled)("password recovery against disposable PostgreSQL", () 
     expect(stored.passwordHash).toBe(oldHash);
     expect(await verifyPassword(originalPassword, stored.passwordHash!)).toBe(true);
 
-    const audit = await runWithoutTenantIsolation(() =>
+    const audit = await runWithoutTenantIsolation(async () =>
       prisma.auditLog.findMany({ where: { action: "auth.password_recovered" } }),
     );
     expect(audit).toHaveLength(1);
