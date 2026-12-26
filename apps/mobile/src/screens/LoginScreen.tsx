@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import { useAuth } from "../auth/AuthContext";
 import { isApiRequestError } from "../api/client";
 import { colors, spacing } from "../theme";
 import { brand } from "../config/brand";
+import { env } from "../config/env";
 
 export function LoginScreen() {
   const { login } = useAuth();
@@ -100,6 +102,18 @@ export function LoginScreen() {
           </View>
 
           <Button label="כניסה מאובטחת" onPress={() => void handleLogin()} loading={loading} />
+          {env.apiUrl === "https://staging-api.amarok-ce.com" && (
+            <Button
+              label="שכחתי סיסמה"
+              variant="secondary"
+              disabled={loading}
+              onPress={() => {
+                void Linking.openURL("https://staging.amarok-ce.com/password-recovery").catch(
+                  () => setError("לא ניתן לפתוח את מסך שחזור הסיסמה. נסו דרך הדפדפן."),
+                );
+              }}
+            />
+          )}
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
