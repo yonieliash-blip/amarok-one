@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import type {
   AuthRole,
   AuthSession,
@@ -138,8 +139,37 @@ function buildAccessTokenPayload(
   };
 }
 
+/**
+ * Serialize session issuance with password recovery's conditional User update.
+ * Recheck the password after taking the lock so an old credential cannot mint a
+ * refresh session while its password is being replaced.
+ */
+async function lockUserForSession(
+  tx: Prisma.TransactionClient,
+  user: { id: string; email: string; passwordHash: string | null },
+): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM public.users WHERE id = ${user.id}::uuid FOR UPDATE`;
+  const current = await tx.user.findFirst({
+    where: {
+      id: user.id,
+      email: user.email,
+      passwordHash: user.passwordHash,
+      isActive: true,
+      ...activeOnly,
+    },
+    select: { id: true },
+  });
+  if (!current || !user.passwordHash) throw unauthorized("Credentials have changed");
+}
+
 async function createSessionForMember(
-  user: { id: string; email: string; displayName: string; lastLoginAt: Date | null },
+  user: {
+    id: string;
+    email: string;
+    passwordHash: string | null;
+    displayName: string;
+    lastLoginAt: Date | null;
+  },
   member: LoadedOrganizationMember,
   options?: { rotateRefreshToken?: string },
 ): Promise<AuthSession> {
@@ -155,12 +185,15 @@ async function createSessionForMember(
     const tokenHash = await hashToken(refreshToken);
     const expiresAt = new Date(Date.now() + getRefreshTokenTtlSeconds() * 1000);
 
-    await prisma.refreshToken.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        expiresAt,
-      },
+    await prisma.$transaction(async (tx) => {
+      await lockUserForSession(tx, user);
+      await tx.refreshToken.create({
+        data: { userId: user.id, tokenHash, expiresAt },
+      });
+      await tx.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      });
     });
   }
 
@@ -193,14 +226,7 @@ export async function login(input: LoginInput): Promise<AuthSession> {
     }
 
     const member = await loadMemberForOrganization(user.id, input.organizationSlug);
-    const session = await createSessionForMember(user, member);
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    return session;
+    return createSessionForMember(user, member);
   });
 }
 
@@ -259,19 +285,23 @@ export async function refreshSession(input: RefreshTokenInput): Promise<AuthSess
     const newTokenHash = await hashToken(newRefreshToken);
     const expiresAt = new Date(Date.now() + getRefreshTokenTtlSeconds() * 1000);
 
-    await prisma.$transaction([
-      prisma.refreshToken.update({
-        where: { id: storedToken.id },
-        data: { revokedAt: new Date() },
-      }),
-      prisma.refreshToken.create({
-        data: {
+    const storedTokenId = storedToken.id;
+    await prisma.$transaction(async (tx) => {
+      await lockUserForSession(tx, user);
+      const rotated = await tx.refreshToken.updateMany({
+        where: {
+          id: storedTokenId,
           userId: user.id,
-          tokenHash: newTokenHash,
-          expiresAt,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
         },
-      }),
-    ]);
+        data: { revokedAt: new Date() },
+      });
+      if (rotated.count !== 1) throw unauthorized("Invalid or expired refresh token");
+      await tx.refreshToken.create({
+        data: { userId: user.id, tokenHash: newTokenHash, expiresAt },
+      });
+    });
 
     return {
       accessToken,
@@ -339,6 +369,7 @@ export async function switchRole(
   userId: string,
   organizationId: string,
   _input: SwitchRoleInput,
+  previousExpiry?: number,
 ): Promise<AuthSession> {
   const user = await prisma.user.findFirst({
     where: { id: userId, ...activeOnly, isActive: true },
@@ -354,12 +385,25 @@ export async function switchRole(
   }
 
   const resolved = resolveMemberAuthorization(member);
-  const accessToken = await signAccessToken(buildAccessTokenPayload(user, member, resolved));
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    typeof previousExpiry !== "number" ||
+    !Number.isSafeInteger(previousExpiry) ||
+    previousExpiry <= now
+  ) {
+    throw unauthorized("Invalid or expired access token");
+  }
+  // A role switch must never extend the lifetime of an existing access token.
+  const expiresAt = Math.min(previousExpiry, now + getAccessTokenTtlSeconds());
+  const accessToken = await signAccessToken(
+    buildAccessTokenPayload(user, member, resolved),
+    expiresAt,
+  );
 
   return {
     accessToken,
     refreshToken: "",
-    expiresIn: getAccessTokenTtlSeconds(),
+    expiresIn: expiresAt - now,
     tokenType: "Bearer",
     user: toAuthUserFromMember(user, member, resolved),
   };
