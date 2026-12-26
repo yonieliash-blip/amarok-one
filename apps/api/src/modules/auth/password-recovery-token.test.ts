@@ -28,10 +28,18 @@ describe("password recovery tokens", () => {
   it("expires after fifteen minutes", async () => {
     const token = await createRecoveryToken(secret, account, now);
     expect(
-      await verifyRecoveryToken(secret, token, new Date(now.getTime() + (RECOVERY_TTL_SECONDS - 1) * 1000)),
+      await verifyRecoveryToken(
+        secret,
+        token,
+        new Date(now.getTime() + (RECOVERY_TTL_SECONDS - 1) * 1000),
+      ),
     ).not.toBeNull();
     expect(
-      await verifyRecoveryToken(secret, token, new Date(now.getTime() + RECOVERY_TTL_SECONDS * 1000)),
+      await verifyRecoveryToken(
+        secret,
+        token,
+        new Date(now.getTime() + RECOVERY_TTL_SECONDS * 1000),
+      ),
     ).toBeNull();
   });
 
