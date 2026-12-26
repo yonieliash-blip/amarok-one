@@ -7,14 +7,18 @@ export const loginSchema = z.object({
   organizationSlug: slugSchema.optional(),
 });
 
-export const passwordRecoveryRequestSchema = z.object({
-  email: z.string().trim().email().max(256),
-}).strict();
+export const passwordRecoveryRequestSchema = z
+  .object({
+    email: z.string().trim().email().max(256),
+  })
+  .strict();
 
-export const passwordRecoveryCompleteSchema = z.object({
-  token: z.string().min(32).max(2048),
-  password: z.string().min(12).max(128),
-}).strict();
+export const passwordRecoveryCompleteSchema = z
+  .object({
+    token: z.string().min(32).max(2048),
+    password: z.string().min(12).max(128),
+  })
+  .strict();
 
 export const refreshTokenSchema = z.object({
   refreshToken: z.string().min(32).max(2048),
