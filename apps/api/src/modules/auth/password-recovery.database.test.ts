@@ -15,7 +15,9 @@ vi.mock("@aws-sdk/client-sesv2", () => ({
     ) {}
   },
   SESv2Client: class {
-    constructor(options: unknown) { sesOptions.push(options); }
+    constructor(options: unknown) {
+      sesOptions.push(options);
+    }
     async send(command: {
       input: {
         Destination: { ToAddresses: string[] };
