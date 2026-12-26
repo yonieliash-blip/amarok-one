@@ -25,6 +25,7 @@ import {
   isWaitingForManager,
   startOfLocalDay,
 } from "../../lib/service-manager-dashboard";
+import { buildServiceCallsListUrl } from "../../lib/service-calls-list-url";
 import { hasServiceCallsWrite } from "../../lib/service-calls-api";
 import { getUnreadMessageCountRequest } from "../../lib/messages-api";
 import { getCurrentInspirationRequest } from "../../lib/inspiration-api";
@@ -126,6 +127,7 @@ export function ManagementDashboardPage() {
         noteKey: "openCallsNote",
         icon: ClipboardList,
         value: calls.filter(isActiveServiceCall).length,
+        to: buildServiceCallsListUrl({ bucket: "current" }),
       },
       ...(canWrite
         ? [
