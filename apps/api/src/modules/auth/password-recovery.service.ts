@@ -73,7 +73,7 @@ function getConfiguredRecovery() {
     repository: {
       findByEmail: (email) => findAccount({ email }),
       findById: (id) => findAccount({ id }),
-      replacePassword: (account, newHash) =>
+      replacePassword: async (account, newHash) =>
         runWithoutTenantIsolation(() =>
           prisma.$transaction(async (tx) => {
             // The current hash and email make this a single-use compare-and-swap.
