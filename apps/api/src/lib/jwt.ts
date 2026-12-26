@@ -21,6 +21,7 @@ export interface AccessTokenPayload {
   permissionsVersion?: number;
   enabledModules?: string[];
   isOrganizationOwner?: boolean;
+  exp?: number;
   type: "access";
 }
 
@@ -68,12 +69,15 @@ export function createRefreshTokenId(): string {
   return randomBytes(32).toString("hex");
 }
 
-export async function signAccessToken(payload: Omit<AccessTokenPayload, "type">): Promise<string> {
+export async function signAccessToken(
+  payload: Omit<AccessTokenPayload, "type" | "exp">,
+  expiresAt?: number,
+): Promise<string> {
   return new SignJWT({ ...payload, type: "access" })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
     .setIssuedAt()
-    .setExpirationTime(`${getAccessTokenTtlSeconds()}s`)
+    .setExpirationTime(expiresAt ?? `${getAccessTokenTtlSeconds()}s`)
     .sign(accessSecret);
 }
 
