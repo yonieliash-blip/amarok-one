@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 const databaseUrl = "postgresql://fixture:fixture@127.0.0.1:5432/recovery_fixture?schema=public";
 const enabled = process.env.RUN_PASSWORD_RECOVERY_FIXTURE === "1";
 const deliveries = vi.hoisted(() => [] as Array<{ to: string; text: string }>);
+const sesOptions = vi.hoisted(() => [] as unknown[]);
 
 vi.mock("@aws-sdk/client-sesv2", () => ({
   SendEmailCommand: class {
@@ -14,6 +15,7 @@ vi.mock("@aws-sdk/client-sesv2", () => ({
     ) {}
   },
   SESv2Client: class {
+    constructor(options: unknown) { sesOptions.push(options); }
     async send(command: {
       input: {
         Destination: { ToAddresses: string[] };
@@ -46,6 +48,9 @@ describe.skipIf(!enabled)("password recovery against disposable PostgreSQL", () 
       throw new Error("Disposable CI fixture database required");
     }
 
+    // These are inert placeholders; the SES module above is mocked.
+    process.env.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID = "fixture-ses-id";
+    process.env.PASSWORD_RECOVERY_AWS_SECRET_ACCESS_KEY = "fixture-ses-secret";
     const { prisma } = await import("../../lib/prisma.js");
     const { runWithoutTenantIsolation } = await import("../../lib/tenant-context.js");
     const { hashPassword, verifyPassword } = await import("../../lib/password.js");
@@ -53,6 +58,12 @@ describe.skipIf(!enabled)("password recovery against disposable PostgreSQL", () 
     const { requestPasswordRecovery, completePasswordRecovery } =
       await import("./password-recovery.service.js");
     disconnect = () => prisma.$disconnect();
+    expect(sesOptions).toEqual([
+      expect.objectContaining({
+        credentials: { accessKeyId: "fixture-ses-id", secretAccessKey: "fixture-ses-secret" },
+        maxAttempts: 1,
+      }),
+    ]);
 
     const originalPassword = "fixture-original-passphrase";
     const newPassword = "fixture-replacement-passphrase";
