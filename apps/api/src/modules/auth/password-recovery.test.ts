@@ -34,7 +34,9 @@ function fixture() {
     now: () => new Date("2026-01-01T00:00:00Z"),
   });
   function sentToken(index = 0): string {
-    return new URLSearchParams(new URL(sendEmail.mock.calls[index]![1]).hash.slice(1)).get("token")!;
+    return new URLSearchParams(new URL(sendEmail.mock.calls[index]![1]).hash.slice(1)).get(
+      "token",
+    )!;
   }
   return { service, sendEmail, replacePassword, sentToken, account: () => account, untouched };
 }
