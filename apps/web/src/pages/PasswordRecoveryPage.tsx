@@ -119,7 +119,9 @@ export function PasswordRecoveryPage() {
               </div>
             )}
             <Button variant="primary" type="submit" disabled={busy} className="login-form__submit">
-              {busy ? t("common", "loading") : t("auth", token ? "savePassword" : "sendRecoveryLink")}
+              {busy
+                ? t("common", "loading")
+                : t("auth", token ? "savePassword" : "sendRecoveryLink")}
             </Button>
           </form>
         )}
