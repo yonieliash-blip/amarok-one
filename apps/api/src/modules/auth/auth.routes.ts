@@ -13,10 +13,7 @@ import {
   refreshTokenSchema,
   switchRoleSchema,
 } from "./auth.schemas.js";
-import {
-  completePasswordRecovery,
-  requestPasswordRecovery,
-} from "./password-recovery.service.js";
+import { completePasswordRecovery, requestPasswordRecovery } from "./password-recovery.service.js";
 import { getCurrentUser, login, logout, refreshSession, switchRole } from "./auth.service.js";
 
 const AUTH_RATE_LIMIT = rateLimit("auth", { windowMs: 60_000, max: 10 });
@@ -73,7 +70,12 @@ export const authRoutes = new Hono()
     async (context) => {
       const auth = getAuth(context);
       const body = context.req.valid("json");
-      const session = await switchRole(auth.user.sub, auth.user.organizationId, body, auth.user.exp);
+      const session = await switchRole(
+        auth.user.sub,
+        auth.user.organizationId,
+        body,
+        auth.user.exp,
+      );
       return context.json(createApiResponse(session));
     },
   );
