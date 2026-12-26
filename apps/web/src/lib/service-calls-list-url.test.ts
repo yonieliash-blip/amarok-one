@@ -5,6 +5,14 @@ import {
 } from "./service-calls-list-url";
 
 describe("service-calls-list-url", () => {
+  it("builds and parses the open calls dashboard drill-down URL", () => {
+    const url = buildServiceCallsListUrl({ bucket: "current" });
+    expect(url).toBe("/service-calls?bucket=current");
+    expect(parseServiceCallsListSearchParams(new URLSearchParams(url.split("?")[1]))).toEqual({
+      bucket: "current",
+    });
+  });
+
   it("builds a filtered service calls list URL", () => {
     expect(
       buildServiceCallsListUrl({
