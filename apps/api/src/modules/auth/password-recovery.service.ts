@@ -48,6 +48,9 @@ function getConfiguredRecovery() {
   const sender = process.env.PASSWORD_RECOVERY_FROM_EMAIL?.trim();
   const webOrigin = process.env.PASSWORD_RECOVERY_WEB_ORIGIN?.trim();
   const region = process.env.AWS_REGION?.trim();
+  // Use the dedicated SES principal; never fall back to the shared S3 identity.
+  const accessKeyId = process.env.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.PASSWORD_RECOVERY_AWS_SECRET_ACCESS_KEY?.trim();
 
   // Initial rollout is explicitly restricted to Staging. Invalid config fails closed.
   if (
@@ -59,13 +62,20 @@ function getConfiguredRecovery() {
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sender) ||
     webOrigin !== "https://staging.amarok-ce.com" ||
     !env.CORS_ORIGIN.includes(webOrigin) ||
-    !region
+    !region ||
+    !accessKeyId ||
+    !secretAccessKey ||
+    accessKeyId === process.env.AWS_ACCESS_KEY_ID?.trim()
   ) {
     console.warn("Password recovery is disabled: configuration is incomplete or invalid.");
     return null;
   }
 
-  const ses = new SESv2Client({ region, maxAttempts: 1 });
+  const ses = new SESv2Client({
+    region,
+    maxAttempts: 1,
+    credentials: { accessKeyId, secretAccessKey },
+  });
   return createPasswordRecovery({
     secret,
     webOrigin,
