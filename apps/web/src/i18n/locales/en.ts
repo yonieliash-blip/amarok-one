@@ -125,7 +125,8 @@ export const en: TranslationMessages = {
     recoveryRateLimited: "Too many attempts. Try again later.",
     recoveryInvalid: "This link is invalid, expired or already used. Request a new link.",
     recoveryFailed: "Unable to process your request. Try again later.",
-    recoveryRequested: "If an active account exists for this email, a recovery link will be sent. Check your spam folder too.",
+    recoveryRequested:
+      "If an active account exists for this email, a recovery link will be sent. Check your spam folder too.",
     recoveryComplete: "Your password has been updated. Sign in again with the new password.",
     sessionExpired: "Your session has expired. Please sign in again.",
     accessDenied: "Access denied",
