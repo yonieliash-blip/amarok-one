@@ -1,0 +1,30 @@
+name: Format password recovery review
+on:
+  push:
+    branches: [ci/password-recovery-format-20261226]
+    paths: [.github/workflows/recovery-format-review.yml]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          corepack enable
+          corepack prepare pnpm@10.12.4 --activate
+          pnpm install --frozen-lockfile
+      - name: Format only files reported by CI
+        run: |
+          pnpm exec prettier --write apps/api/src/modules/auth/auth.routes.ts apps/api/src/modules/auth/auth.schemas.ts apps/api/src/modules/auth/password-recovery-token.test.ts apps/api/src/modules/auth/password-recovery.test.ts apps/mobile/src/screens/LoginScreen.tsx apps/web/src/i18n/locales/en.ts apps/web/src/i18n/locales/he.ts apps/web/src/pages/PasswordRecoveryPage.tsx
+          echo FORMAT_DIFF_START
+          git diff --no-color
+          echo FORMAT_DIFF_END
+      - name: Verify formatted workspace without server access
+        run: pnpm verify
