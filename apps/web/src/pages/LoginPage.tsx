@@ -91,6 +91,9 @@ export function LoginPage() {
           </form>
         )}
 
+        <p className="login-page__hint">
+          <a href="/password-recovery">{t("auth", "forgotPassword")}</a>
+        </p>
         <p className="login-page__hint">{t("auth", "loginHint")}</p>
       </div>
     </div>
