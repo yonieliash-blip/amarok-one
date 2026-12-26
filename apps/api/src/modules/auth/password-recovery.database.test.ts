@@ -99,7 +99,9 @@ describe.skipIf(!enabled)("password recovery against disposable PostgreSQL", () 
 
     await vi.waitFor(() => expect(deliveries).toHaveLength(1), { timeout: 5000 });
     expect(deliveries[0]!.to).toBe(setup.first.email);
-    const link = deliveries[0]!.text.match(/https:\/\/staging\.amarok-ce\.com\/password-recovery#[^\s]+/)?.[0];
+    const link = deliveries[0]!.text.match(
+      /https:\/\/staging\.amarok-ce\.com\/password-recovery#[^\s]+/,
+    )?.[0];
     expect(link).toBeTruthy();
     const token = new URLSearchParams(new URL(link!).hash.slice(1)).get("token");
     expect(token).toBeTruthy();
@@ -110,9 +112,7 @@ describe.skipIf(!enabled)("password recovery against disposable PostgreSQL", () 
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
 
-    await expect(
-      login({ email: setup.first.email, password: originalPassword }),
-    ).rejects.toThrow();
+    await expect(login({ email: setup.first.email, password: originalPassword })).rejects.toThrow();
     await expect(refreshSession({ refreshToken: oldSession.refreshToken })).rejects.toThrow();
     await expect(completePasswordRecovery(token!, originalPassword)).rejects.toThrow();
 
