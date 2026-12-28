@@ -55,8 +55,8 @@ main() {
   image_before="$(sudo -n docker inspect --format '{{.Image}}' "$api_before")"
   test "$(sudo -n docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_before")" = "$expected"
 
-  # Backup is private, in the same filesystem, and not part of the Git worktree.
-  backup="$(mktemp "${envfile}.recovery-backup.XXXXXX")"
+  # Backup is private and covered by the existing .env.* Git ignore rule.
+  backup="$(mktemp "$(dirname "$envfile")/.env.recovery-backup.XXXXXX")"
   cp -- "$envfile" "$backup"
   chmod 600 "$backup"
   local changed=0
@@ -81,7 +81,6 @@ main() {
 
   # Refuse to overwrite any previously configured recovery credential.
   export RECOVERY_PILOT_ID RECOVERY_PILOT_SECRET
-  changed=1
   python3 - "$envfile" <<'PY'
 import os
 import re
@@ -129,7 +128,7 @@ if out and not out[-1].endswith(b"\n"):
 for name, value in changes.items():
     if name not in seen:
         out.append(f"{name}={value}\n".encode())
-fd, name = tempfile.mkstemp(prefix=".staging-recovery-", dir=path.parent)
+fd, name = tempfile.mkstemp(prefix=".env.recovery-tmp-", dir=path.parent)
 try:
     with os.fdopen(fd, "wb") as handle:
         os.fchmod(handle.fileno(), 0o600)
@@ -141,6 +140,7 @@ finally:
     if os.path.exists(name):
         os.unlink(name)
 PY
+  changed=1
   unset RECOVERY_PILOT_ID RECOVERY_PILOT_SECRET
   compose config --quiet
   compose up -d --no-deps --no-build --pull never --force-recreate api
@@ -149,7 +149,7 @@ PY
   test "$(compose ps -q web)" = "$web_before"
   test "$(sudo -n docker inspect --format '{{.Image}}' "$(compose ps -q api)")" = "$image_before"
   test "$(scalar 'SELECT count(*) FROM public.customers WHERE "deletedAt" IS NULL')" = "$customers_before"
-  compose exec -T api node -e 'const e=process.env; if(e.PASSWORD_RECOVERY_ENABLED!=="true" || e.PASSWORD_RECOVERY_FROM_EMAIL!=="yonathan@amarok-ce.com" || e.PASSWORD_RECOVERY_WEB_ORIGIN!=="https://staging.amarok-ce.com" || !e.PASSWORD_RECOVERY_SECRET || e.PASSWORD_RECOVERY_SECRET.length<32 || !e.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID || !e.PASSWORD_RECOVERY_AWS_SECRET_ACCESS_KEY || e.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID===e.AWS_ACCESS_KEY_ID) process.exit(1)'
+  compose exec -T api node -e 'const e=process.env; if(e.AWS_REGION!=="eu-central-1" || e.PASSWORD_RECOVERY_SECRET===e.JWT_SECRET || e.PASSWORD_RECOVERY_SECRET===e.JWT_REFRESH_SECRET || e.PASSWORD_RECOVERY_ENABLED!=="true" || e.PASSWORD_RECOVERY_FROM_EMAIL!=="yonathan@amarok-ce.com" || e.PASSWORD_RECOVERY_WEB_ORIGIN!=="https://staging.amarok-ce.com" || !e.PASSWORD_RECOVERY_SECRET || e.PASSWORD_RECOVERY_SECRET.length<32 || !e.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID || !e.PASSWORD_RECOVERY_AWS_SECRET_ACCESS_KEY || e.PASSWORD_RECOVERY_AWS_ACCESS_KEY_ID===e.AWS_ACCESS_KEY_ID) process.exit(1)'
   test "$(stat -c '%a' "$envfile")" = 600
   test "$(curl -fsS --max-time 15 -H 'Cache-Control: no-cache' https://staging.amarok-ce.com/version.txt)" = "$expected"
   changed=0
