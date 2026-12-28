@@ -1,0 +1,63 @@
+name: Staging password recovery pilot
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/staging-recovery-pilot.yml"
+      - "infrastructure/staging/enable-recovery-pilot.sh"
+      - "infrastructure/staging/test-recovery-pilot-config.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash -n infrastructure/staging/enable-recovery-pilot.sh
+      - run: bash infrastructure/staging/test-recovery-pilot-config.sh
+
+  configure:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yonieliash-blip'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    concurrency:
+      group: staging-operations
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure existing Staging SSH connection
+        env:
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Configure only the approved recovery settings
+        env:
+          RECOVERY_PILOT_ID: ${{ secrets.STAGING_RECOVERY_PILOT_ID }}
+          RECOVERY_PILOT_SECRET: ${{ secrets.STAGING_RECOVERY_PILOT_SECRET }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$RECOVERY_PILOT_ID" =~ ^AKIA[A-Z0-9]{16}$ ]]
+          [[ "$RECOVERY_PILOT_SECRET" =~ ^[A-Za-z0-9/+=]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          {
+            printf 'RECOVERY_PILOT_ID=%q\n' "$RECOVERY_PILOT_ID"
+            printf 'RECOVERY_PILOT_SECRET=%q\n' "$RECOVERY_PILOT_SECRET"
+            cat infrastructure/staging/enable-recovery-pilot.sh
+          } | ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            ubuntu@staging.amarok-ce.com "bash -s -- '$GITHUB_SHA'" \
+            | tee "$RUNNER_TEMP/staging-recovery-result.log"
+          grep -Fxq "STAGING_RECOVERY_CONFIGURATION_VERIFIED=$GITHUB_SHA" "$RUNNER_TEMP/staging-recovery-result.log"
