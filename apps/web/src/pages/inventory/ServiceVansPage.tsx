@@ -14,13 +14,12 @@ import {
   updateServiceVanDetailsRequest,
 } from "../../lib/inventory-api";
 
-function VanDetailsEditor({
-  van,
-  onSaved,
-}: {
+interface VanDetailsEditorProps {
   van: InventoryLocationDetail;
   onSaved: () => void;
-}) {
+}
+
+function VanDetailsEditor({ van, onSaved }: VanDetailsEditorProps) {
   const { user, accessToken } = useAuth();
   const { t } = useTranslation();
   const [model, setModel] = useState(van.vehicleModel ?? "");
@@ -68,7 +67,12 @@ function VanDetailsEditor({
         </label>
         <label className="customer-form__field">
           <span>{t("serviceVans", "plate")}</span>
-          <input dir="ltr" value={plate} maxLength={32} onChange={(e) => setPlate(e.target.value)} />
+          <input
+            dir="ltr"
+            value={plate}
+            maxLength={32}
+            onChange={(e) => setPlate(e.target.value)}
+          />
         </label>
         <label className="customer-form__field">
           <span>{t("serviceVans", "inspection")}</span>
@@ -159,7 +163,9 @@ export function ServiceVansPage() {
     }
   }
 
-  if (loading || !user || !accessToken) return <LoadingState message={t("serviceVans", "loading")} />;
+  if (loading || !user || !accessToken) {
+    return <LoadingState message={t("serviceVans", "loading")} />;
+  }
   if (error) return <ErrorState message={error} onRetry={reload} />;
 
   const unknown = t("serviceVans", "unknown");
@@ -200,11 +206,12 @@ export function ServiceVansPage() {
         {vans.map((van) => {
           const parts = van.items.filter((item) => item.quantity > 0);
           const tools = van.serviceVanTools ?? [];
+          const assignedName = van.assignedUserName ?? t("serviceVans", "unassigned");
           const rows = [
             [t("serviceVans", "model"), van.vehicleModel ?? unknown],
             [t("serviceVans", "plate"), van.licensePlate ?? unknown],
             [t("serviceVans", "inspection"), van.inspectionExpiresAt ?? unknown],
-            [t("serviceVans", "technician"), van.assignedUserName ?? t("serviceVans", "unassigned")],
+            [t("serviceVans", "technician"), assignedName],
             [t("serviceVans", "lastService"), van.lastServiceAt ?? unknown],
             [t("serviceVans", "lastServiceKm"), van.lastServiceKm?.toLocaleString() ?? unknown],
           ];
