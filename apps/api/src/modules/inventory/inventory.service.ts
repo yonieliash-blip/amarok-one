@@ -11,7 +11,11 @@ import { writeAuditLog } from "../../lib/audit.js";
 import { conflict, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { assertOrganizationExists } from "../organizations/organization.service.js";
-import type { AddInventoryItemInput, CreateInventoryLocationInput } from "./inventory.schemas.js";
+import type {
+  AddInventoryItemInput,
+  CreateInventoryLocationInput,
+  UpdateServiceVanDetailsInput,
+} from "./inventory.schemas.js";
 
 function toLocationTypeDto(
   value: "SERVICE_VAN" | "CENTRAL_WAREHOUSE",
@@ -60,6 +64,12 @@ function toLocationDto(row: {
   createdAt: Date;
   updatedAt: Date;
   assignedUser?: { displayName: string } | null;
+  vehicleModel?: string | null;
+  licensePlate?: string | null;
+  inspectionExpiresAt?: Date | null;
+  lastServiceAt?: Date | null;
+  lastServiceKm?: number | null;
+  serviceVanTools?: string[];
 }): InventoryLocationSummary {
   return {
     id: row.id,
@@ -68,6 +78,16 @@ function toLocationDto(row: {
     type: toLocationTypeDto(row.type),
     assignedUserId: row.assignedUserId ?? undefined,
     assignedUserName: row.assignedUser?.displayName ?? undefined,
+    ...(row.type === "SERVICE_VAN"
+      ? {
+          vehicleModel: row.vehicleModel ?? undefined,
+          licensePlate: row.licensePlate ?? undefined,
+          inspectionExpiresAt: row.inspectionExpiresAt?.toISOString().slice(0, 10),
+          lastServiceAt: row.lastServiceAt?.toISOString().slice(0, 10),
+          lastServiceKm: row.lastServiceKm ?? undefined,
+          serviceVanTools: row.serviceVanTools ?? [],
+        }
+      : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -316,4 +336,66 @@ export async function addInventoryItem(
     ...toInventoryItemDto(item),
     location: toLocationDto(location),
   };
+}
+
+/** Update only vehicle metadata; existing stock and technician assignment stay untouched. */
+export async function updateServiceVanDetails(
+  organizationId: string,
+  locationId: string,
+  input: UpdateServiceVanDetailsInput,
+  actorId?: string,
+): Promise<InventoryLocationSummary> {
+  await assertOrganizationExists(organizationId);
+  return prisma.$transaction(async (tx) => {
+    const scope = {
+      id: locationId,
+      organizationId,
+      type: "SERVICE_VAN" as const,
+      deletedAt: null,
+    };
+    const existing = await tx.inventoryLocation.findFirst({ where: scope });
+    if (!existing) throw notFound("InventoryLocation", locationId);
+
+    const updated = await tx.inventoryLocation.updateMany({
+      where: { ...scope, updatedAt: new Date(input.expectedUpdatedAt) },
+      data: {
+        vehicleModel: input.vehicleModel,
+        licensePlate: input.licensePlate,
+        inspectionExpiresAt: input.inspectionExpiresAt
+          ? new Date(input.inspectionExpiresAt)
+          : null,
+        lastServiceAt: input.lastServiceAt ? new Date(input.lastServiceAt) : null,
+        lastServiceKm: input.lastServiceKm,
+        serviceVanTools: input.serviceVanTools,
+      },
+    });
+    if (updated.count !== 1) {
+      throw conflict("פרטי הניידת השתנו. יש לרענן את הרשימה לפני שמירה מחדש.");
+    }
+
+    const row = await tx.inventoryLocation.findFirst({
+      where: scope,
+      include: { assignedUser: { select: { displayName: true } } },
+    });
+    if (!row) throw notFound("InventoryLocation", locationId);
+
+    await tx.auditLog.create({
+      data: {
+        organizationId,
+        actorId,
+        action: "inventory.service_van.updated",
+        entityType: "InventoryLocation",
+        entityId: locationId,
+        metadata: {
+          vehicleModel: input.vehicleModel,
+          licensePlate: input.licensePlate,
+          inspectionExpiresAt: input.inspectionExpiresAt,
+          lastServiceAt: input.lastServiceAt,
+          lastServiceKm: input.lastServiceKm,
+          serviceVanTools: input.serviceVanTools,
+        },
+      },
+    });
+    return toLocationDto(row);
+  });
 }

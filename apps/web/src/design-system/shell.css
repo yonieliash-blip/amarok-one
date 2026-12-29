@@ -1844,6 +1844,7 @@
   background: var(--ds-color-error-muted);
   color: var(--ds-color-error);
 }
+.management-metric--serviceVans .management-metric__icon,
 .management-metric--inProgress .management-metric__icon {
   background: var(--ds-color-info-muted);
   color: var(--ds-color-info);
@@ -1953,6 +1954,7 @@
 .management-metric--open .management-metric__spark {
   color: var(--ds-color-error);
 }
+.management-metric--serviceVans .management-metric__spark,
 .management-metric--inProgress .management-metric__spark {
   color: var(--ds-color-info);
 }
@@ -2863,4 +2865,53 @@
   .dispatch-visit__time {
     grid-column: 1 / -1;
   }
+}
+
+/* Service vans reuse the approved dashboard and customer detail surface tokens. */
+.service-vans__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--ds-space-4);
+}
+
+.service-vans__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-space-4);
+}
+
+.service-vans__card {
+  display: grid;
+  gap: var(--ds-space-4);
+  min-width: 0;
+  align-content: start;
+}
+
+.service-vans__details {
+  display: grid;
+  gap: var(--ds-space-3);
+  margin: 0;
+}
+
+.service-vans__details > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--ds-space-2);
+}
+
+.service-vans__details dt {
+  color: var(--ds-color-text-muted);
+}
+
+.service-vans__details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.service-vans__card summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding-block: var(--ds-space-3);
+  font-weight: 700;
 }

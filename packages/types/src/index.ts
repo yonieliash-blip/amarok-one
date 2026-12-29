@@ -548,8 +548,24 @@ export interface InventoryLocationSummary {
   type: InventoryLocationType;
   assignedUserId?: EntityId;
   assignedUserName?: string;
+  vehicleModel?: string;
+  licensePlate?: string;
+  inspectionExpiresAt?: string;
+  lastServiceAt?: string;
+  lastServiceKm?: number;
+  serviceVanTools?: string[];
   createdAt: ISODateString;
   updatedAt: ISODateString;
+}
+
+export interface UpdateServiceVanDetails {
+  expectedUpdatedAt: ISODateString;
+  vehicleModel: string | null;
+  licensePlate: string | null;
+  inspectionExpiresAt: string | null;
+  lastServiceAt: string | null;
+  lastServiceKm: number | null;
+  serviceVanTools: string[];
 }
 
 export interface InventoryItem {

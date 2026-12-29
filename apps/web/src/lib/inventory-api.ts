@@ -3,6 +3,7 @@ import type {
   InventoryLocationSummary,
   InventoryOverview,
   MyVanInventory,
+  UpdateServiceVanDetails,
 } from "@amarok-one/types";
 import { apiRequest } from "./api-client";
 
@@ -51,5 +52,18 @@ export async function addInventoryItemRequest(
     accessToken,
     body: JSON.stringify(input),
   });
+  return response.data;
+}
+
+export async function updateServiceVanDetailsRequest(
+  organizationId: string,
+  locationId: string,
+  accessToken: string,
+  input: UpdateServiceVanDetails,
+): Promise<InventoryLocationSummary> {
+  const response = await apiRequest<InventoryLocationSummary>(
+    `${base(organizationId)}/locations/${locationId}/service-van`,
+    { method: "PATCH", accessToken, body: JSON.stringify(input) },
+  );
   return response.data;
 }
