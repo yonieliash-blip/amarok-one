@@ -227,7 +227,9 @@ export function ServiceVansPage() {
                 ))}
               </dl>
               <details>
-                <summary>{t("serviceVans", "parts")} ({parts.length})</summary>
+                <summary>
+                  {t("serviceVans", "parts")} ({parts.length})
+                </summary>
                 {parts.length === 0 ? (
                   <p>{t("serviceVans", "noParts")}</p>
                 ) : (
@@ -242,7 +244,9 @@ export function ServiceVansPage() {
                 )}
               </details>
               <details>
-                <summary>{t("serviceVans", "tools")} ({tools.length})</summary>
+                <summary>
+                  {t("serviceVans", "tools")} ({tools.length})
+                </summary>
                 {tools.length === 0 ? (
                   <p>{t("serviceVans", "noTools")}</p>
                 ) : (
