@@ -24,7 +24,9 @@ describe("service van details", () => {
   });
 
   it("rejects invalid mileage, dates, and assignment or stock changes", () => {
-    expect(updateServiceVanDetailsSchema.safeParse({ ...valid, lastServiceKm: -1 }).success).toBe(false);
+    expect(updateServiceVanDetailsSchema.safeParse({ ...valid, lastServiceKm: -1 }).success).toBe(
+      false,
+    );
     expect(
       updateServiceVanDetailsSchema.safeParse({ ...valid, inspectionExpiresAt: "2027-02-30" })
         .success,

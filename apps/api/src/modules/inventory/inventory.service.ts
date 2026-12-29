@@ -361,9 +361,7 @@ export async function updateServiceVanDetails(
       data: {
         vehicleModel: input.vehicleModel,
         licensePlate: input.licensePlate,
-        inspectionExpiresAt: input.inspectionExpiresAt
-          ? new Date(input.inspectionExpiresAt)
-          : null,
+        inspectionExpiresAt: input.inspectionExpiresAt ? new Date(input.inspectionExpiresAt) : null,
         lastServiceAt: input.lastServiceAt ? new Date(input.lastServiceAt) : null,
         lastServiceKm: input.lastServiceKm,
         serviceVanTools: input.serviceVanTools,

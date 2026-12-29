@@ -45,7 +45,10 @@ function VanDetailsEditor({
         inspectionExpiresAt: inspection || null,
         lastServiceAt: serviceDate || null,
         lastServiceKm: km === "" ? null : Number(km),
-        serviceVanTools: tools.split("\n").map((line) => line.trim()).filter(Boolean),
+        serviceVanTools: tools
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
       });
       onSaved();
     } catch (cause) {
@@ -77,7 +80,14 @@ function VanDetailsEditor({
         </label>
         <label className="customer-form__field">
           <span>{t("serviceVans", "lastServiceKm")}</span>
-          <input type="number" min={0} max={2147483647} step={1} value={km} onChange={(e) => setKm(e.target.value)} />
+          <input
+            type="number"
+            min={0}
+            max={2147483647}
+            step={1}
+            value={km}
+            onChange={(e) => setKm(e.target.value)}
+          />
         </label>
         <label className="customer-form__field customer-form__field--wide">
           <span>{t("serviceVans", "tools")}</span>
@@ -165,7 +175,13 @@ export function ServiceVansPage() {
         <form className="customer-form__section" onSubmit={(event) => void addVan(event)}>
           <label className="customer-form__field">
             <span>{t("serviceVans", "name")}</span>
-            <input required minLength={2} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+            <input
+              required
+              minLength={2}
+              maxLength={120}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </label>
           {addError ? <p role="alert">{addError}</p> : null}
           <Button type="submit" disabled={adding || name.trim().length < 2}>
@@ -197,21 +213,37 @@ export function ServiceVansPage() {
               <h3>{van.name}</h3>
               <dl className="service-vans__details">
                 {rows.map(([label, value]) => (
-                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
                 ))}
               </dl>
               <details>
                 <summary>{t("serviceVans", "parts")} ({parts.length})</summary>
-                {parts.length === 0 ? <p>{t("serviceVans", "noParts")}</p> : (
-                  <ul>{parts.map((item) => (
-                    <li key={item.id}>{item.part.name}{item.part.partNumber ? ` (${item.part.partNumber})` : ""} × {item.quantity}</li>
-                  ))}</ul>
+                {parts.length === 0 ? (
+                  <p>{t("serviceVans", "noParts")}</p>
+                ) : (
+                  <ul>
+                    {parts.map((item) => (
+                      <li key={item.id}>
+                        {item.part.name}
+                        {item.part.partNumber ? ` (${item.part.partNumber})` : ""} × {item.quantity}
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </details>
               <details>
                 <summary>{t("serviceVans", "tools")} ({tools.length})</summary>
-                {tools.length === 0 ? <p>{t("serviceVans", "noTools")}</p> : (
-                  <ul>{tools.map((tool, index) => <li key={`${index}-${tool}`}>{tool}</li>)}</ul>
+                {tools.length === 0 ? (
+                  <p>{t("serviceVans", "noTools")}</p>
+                ) : (
+                  <ul>
+                    {tools.map((tool, index) => (
+                      <li key={`${index}-${tool}`}>{tool}</li>
+                    ))}
+                  </ul>
                 )}
               </details>
               {canWrite ? <VanDetailsEditor van={van} onSaved={reload} /> : null}
