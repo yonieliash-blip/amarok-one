@@ -54,3 +54,107 @@ jobs:
           pnpm --filter @amarok-one/api exec prisma migrate deploy
       - name: Test service van updates and isolation against actual database
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
+
+  # Independent, scoped rehearsal: the full-history job remains a required
+  # diagnostic and must not be treated as passing if legacy SQL fails.
+  upgrade-existing-schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: service_vans_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d service_vans_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      NODE_ENV: test
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public
+      JWT_SECRET: fixture-only-service-vans-access-key
+      JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
+      RUN_SERVICE_VANS_FIXTURE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          corepack enable
+          corepack prepare pnpm@10.12.4 --activate
+          pnpm install --frozen-lockfile
+          pnpm exec turbo run build --filter=@amarok-one/api
+      - name: Check out the pre-module schema at the reviewed base
+        uses: actions/checkout@v4
+        with:
+          ref: 71cab7b59af1769d9ace813c8e0af8db53da27ab
+          path: fixture-base
+          persist-credentials: false
+      - name: Initialize only the disposable database from the base schema
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          test "$(git -C fixture-base rev-parse HEAD)" = "71cab7b59af1769d9ace813c8e0af8db53da27ab"
+          pnpm --filter @amarok-one/api exec prisma db push --skip-generate --schema "$GITHUB_WORKSPACE/fixture-base/apps/api/prisma/schema.prisma"
+      - name: Seed synthetic stock and technician assignment before upgrading
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          INSERT INTO organizations (id, name, slug, "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000001', 'Existing fixture tenant', 'existing-van-fixture', now());
+          INSERT INTO users (id, email, "displayName", "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000002', 'existing-van@example.test', 'Existing fixture technician', now());
+          INSERT INTO inventory_locations (id, "organizationId", name, type, "assignedUserId", "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001', 'Existing fixture van', 'SERVICE_VAN', '10000000-0000-4000-8000-000000000002', now());
+          INSERT INTO part_categories (id, "organizationId", name, "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001', 'Fixture category', now());
+          INSERT INTO part_subcategories (id, "organizationId", "categoryId", name, "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000004', 'Fixture subcategory', now());
+          INSERT INTO catalog_parts (id, "organizationId", "categoryId", "subcategoryId", name, "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000005', 'Fixture part', now());
+          INSERT INTO inventory_items (id, "organizationId", "locationId", "partId", quantity, "updatedAt") VALUES
+            ('10000000-0000-4000-8000-000000000007', '10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000006', 13, now());
+          SQL
+      - name: Apply only the exact module migration SQL (not migration history)
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture < apps/api/prisma/migrations/20261229100000_service_van_details/migration.sql
+      - name: Verify existing records and the new nonnegative constraint
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          DO $$
+          BEGIN
+            IF (SELECT count(*) FROM inventory_locations) <> 1 OR
+               (SELECT count(*) FROM inventory_items) <> 1 OR
+               NOT EXISTS (SELECT 1 FROM inventory_locations WHERE id = '10000000-0000-4000-8000-000000000003'
+                 AND "organizationId" = '10000000-0000-4000-8000-000000000001'
+                 AND "assignedUserId" = '10000000-0000-4000-8000-000000000002'
+                 AND "vehicleModel" IS NULL AND "lastServiceKm" IS NULL AND cardinality("serviceVanTools") = 0) OR
+               NOT EXISTS (SELECT 1 FROM inventory_items WHERE id = '10000000-0000-4000-8000-000000000007'
+                 AND "organizationId" = '10000000-0000-4000-8000-000000000001'
+                 AND "locationId" = '10000000-0000-4000-8000-000000000003'
+                 AND "partId" = '10000000-0000-4000-8000-000000000006' AND quantity = 13) THEN
+              RAISE EXCEPTION 'Existing fixture stock or assignment changed';
+            END IF;
+            BEGIN
+              UPDATE inventory_locations SET "lastServiceKm" = -1 WHERE id = '10000000-0000-4000-8000-000000000003';
+              RAISE EXCEPTION 'Negative mileage was accepted';
+            EXCEPTION WHEN check_violation THEN
+              NULL;
+            END;
+          END $$;
+          SQL
+      - name: Test real service and tenant isolation on the upgraded schema
+        run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
