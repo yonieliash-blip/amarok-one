@@ -9,7 +9,25 @@ MIGRATION_BLOB=0e1541c166fcb89a1cd3b9198df58d033fdde8de
 
 die() { echo "$1" >&2; exit 1; }
 compare_history() {
-  cmp -s "$1" "$2" || die 'Migration manifest or checksum mismatch; no change permitted.'
+  cmp -s "$1" "$2" && return 0
+  # Report schema history metadata only, never checksums, SQL, or row data.
+  # The original byte-for-byte comparison remains the mandatory gate.
+  echo "Migration manifest comparison failed: ${3:-fixture}" >&2
+  LC_ALL=C awk -F '|' '
+    NR==FNR { expected[$1]=$2; next }
+    { seen[$1]++; if ($1 in expected && $2 != expected[$1]) mismatch[$1]=1 }
+    END {
+      for (n in expected) {
+        if (n !~ /^[0-9][0-9]*_[a-zA-Z0-9_]+$/) continue
+        if (!(n in seen)) print "Missing expected migration: " n
+        else if (seen[n] != 1) print "Duplicate applied migration: " n
+        if (n in mismatch) print "Checksum differs: " n
+      }
+      for (n in seen) if (!(n in expected)) unexpected++
+      print "Unexpected migration names: " (unexpected+0)
+    }
+  ' "$1" "$2" | LC_ALL=C sort >&2
+  die 'Migration manifest or checksum mismatch; no change permitted.'
 }
 check_arguments() {
   [[ "$1" == preflight || "$1" == apply ]] || die 'Invalid mode.'
@@ -97,12 +115,12 @@ verify_runtime() {
 }
 verify_pending() {
   applied_manifest > "$work/applied.txt"
-  compare_history "$work/before.txt" "$work/applied.txt"
+  compare_history "$work/before.txt" "$work/applied.txt" live-before
   assert_absent
 }
 verify_after() {
   applied_manifest > "$work/applied.txt"
-  compare_history "$work/after.txt" "$work/applied.txt"
+  compare_history "$work/after.txt" "$work/applied.txt" live-after
   verify_columns
 }
 verify_columns() {
@@ -134,7 +152,7 @@ main() {
   manifest "$prisma/migrations" > "$work/after.txt"
   test "$(wc -l < "$work/after.txt")" = 33
   grep -Fv "$MIGRATION|" "$work/after.txt" > "$work/candidate-before.txt"
-  compare_history "$work/before.txt" "$work/candidate-before.txt"
+  compare_history "$work/before.txt" "$work/candidate-before.txt" candidate-history
   cmp apps/api/prisma/migrations/migration_lock.toml "$prisma/migrations/migration_lock.toml"
   verify_pending
   root="$HOME/.amarok-staging-backups"
@@ -201,6 +219,18 @@ self_test() {
   compare_history "$temp/one" "$temp/two"
   printf 'extra|checksum\n' >> "$temp/two"
   if (compare_history "$temp/one" "$temp/two"); then die 'Unexpected pending migration accepted'; fi
+  printf '20260101000000_known|expected\n20260102000000_missing|expected\n' > "$temp/expected"
+  printf '20260101000000_known|different\n20260103000000_extra|secret-sentinel\n' > "$temp/actual"
+  if (compare_history "$temp/expected" "$temp/actual" live-before) 2>"$temp/diagnostic"; then
+    die 'Checksum mismatch accepted'
+  fi
+  grep -Fxq 'Migration manifest comparison failed: live-before' "$temp/diagnostic"
+  grep -Fxq 'Checksum differs: 20260101000000_known' "$temp/diagnostic"
+  grep -Fxq 'Missing expected migration: 20260102000000_missing' "$temp/diagnostic"
+  grep -Fxq 'Unexpected migration names: 1' "$temp/diagnostic"
+  if grep -Eq 'secret-sentinel|different|[0-9]+_extra' "$temp/diagnostic"; then
+    die 'Unexpected diagnostic metadata leaked'
+  fi
   # Override compose only in the isolated CI fixture, never in the live path.
   compose() {
     test "$1" = exec && test "$2" = -T && test "$3" = postgres
