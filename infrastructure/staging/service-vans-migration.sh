@@ -29,13 +29,71 @@ compare_history() {
   ' "$1" "$2" | LC_ALL=C sort >&2
   die 'Migration manifest or checksum mismatch; no change permitted.'
 }
+# Diagnostic catalog of historical Git blobs only. Matching a blob is evidence
+# of provenance, not approval to accept historical schema drift or migrate.
+# Each record is name|SHA256 of exact SQL bytes|Git blob|historical commit.
+history_catalog() {
+  cat <<'CATALOG'
+20260919110000_equipment_catalog|a2d55206fc53157ce2e55051bc0e6ea64849c369d91444bdc7f3c773015adfc0|7234eaed5166c187b60fd9a27d2f01d786f67f9b|90a751c4e39c173f70bb725d17c9b229e528673c
+20260919130000_work_reports|43583ecc52bfb6b39163ac0d8c52b8ec70c45b3ceae103fdc737b069cf9c0e1e|85eb0be7abfd49f6d5cd208470a7883b814c4173|8cb1e986244c617cd097d484479c0b7038e4b35f
+20260919173000_work_report_number_sequence|4313b5c7e3adcd1303497d0d9163e18152e31ca9ac1121987e1abc2a1512a861|d382ea4f0e69ead63329cd304f6e60009386fd7a|a89b23f97af4e27f1003d69da451553dd708f2df
+20260920123000_customer_sites|d33a3fe7891998e39bc05cfb31921022dceb68df424a8a4b29c0479002f01701|4dc0998943d73e4c3657042bc10436a35e297583|21599f13f9d50af70705e73c80f717e38e885c20
+20260921215000_service_call_number_sequence|7c043f180ad42e41cef22040620e61d037b040a872cb9b89f2d3a89ad0736957|06dc9cd095413e6dd483441598b2f17a9627687d|a8c9c7a5acfd0aee216cd75bd107196202a7b6b5
+20260922001500_inventory_locations|effbdb2adcf0f13cb4b85d48ee6bb99546397242cfcaaaa999871aa97d08e51b|d1e8f33e0240760e939ae33d8b2cb8e7bdc7acc0|7736d1f6a374e72f6462c38d9132ca737f8a33fc
+20260926183000_service_call_number_sequence|4695884dcc1df642188715fb797dfd4857c188be6b3afb68bb3dc8988f1d7ea9|244ded6ef0fbde1aab8e71dd6cf69de818ac1048|2f3d33619c33c83d7daacd23017b29b5b2cace29
+20260926184000_customer_number_sequence|1b37d3640fcdd3d2bbe02d43b454e50909c7cd9e2c65f5628732d6b373fc3c2d|d15dcb28645634b91e0b45f2f1210a99f8a633ed|75800d4115fd7689b95578e0848ed5cc2c2a8b90
+20261002040000_amarok_operational_numbers|0e664495b5804a0f6479439baa02a0fc90ad6dde1a88c66dd146707d48028146|ad61683e752cdec114fc880b78079a2adecbb0da|6ad256b6ac646afe63141f4ebe4469a813dc4fa2
+20261002040000_amarok_operational_numbers|97cfb9101b3c4a857c1d45547d1c62f1a9383b19e77f5797015dbf79f034b459|42f5aac1245937412f73649335e405ccec18c4f8|80cdf43f930fbe196aa3a37d975acc9185aa297c
+20261002040000_amarok_operational_numbers|9c9b0ad0c1e5c71c2b7a75b466644b4f7a3aa26617fb083e7d0f57e740c96f93|2facce7c66d13fc80d4f6eaef55a2972ed2a14bb|74ab0ac208221c7434e6f4947ee0e721110a6191
+20261002040000_amarok_operational_numbers|cf108a74b2abb7484516913b475204552d4624da1544e4180973b9b450cdff36|f38db8a420e3cf695231899486f6a95e242f6c2a|b8f60cc555a82b4e30d8749684d5f78c2216e916
+20261002040000_amarok_operational_numbers|d272db9e0de50816535d92d6bcbb3c7f4b7cc5edbf5bb6bf6275ba6109f59814|c9c666007fae945cc8a517e4d6f27e7c22462de0|d1a1c785227d736a2265f26f7b0491325a40ef1a
+20261002040000_amarok_operational_numbers|dac581d5d75fdffffe9da026717415668fcca909932c3a7825fa0ccc04f9d96d|97109d5e8e1147b8a6706120f13c6f6ed4705b1f|d5a172a4d3633448d10dadf37c6d16fa21a9d192
+CATALOG
+}
+verify_history_catalog() {
+  local file="$1" name checksum blob commit
+  test "$(wc -l < "$file")" = 14
+  while IFS='|' read -r name checksum blob commit; do
+    [[ "$name" =~ ^[0-9]+_[a-zA-Z0-9_]+$ && "$checksum" =~ ^[a-f0-9]{64}$ ]]
+    [[ "$blob" =~ ^[a-f0-9]{40}$ && "$commit" =~ ^[a-f0-9]{40}$ ]]
+    test "$(git rev-parse --verify "$commit:apps/api/prisma/migrations/$name/migration.sql")" = "$blob"
+    test "$(git cat-file blob "$blob" | sha256sum | cut -d ' ' -f 1)" = "$checksum"
+  done < "$file"
+}
+history_audit_report() {
+  # Never print actual DB checksums, unknown names, logs, or customer data.
+  # Only exact name+checksum matches in the reviewed Git catalog are disclosed.
+  LC_ALL=C awk -F '|' '
+    FILENAME==ARGV[1] { expected[$1]=$2; next }
+    FILENAME==ARGV[2] { known[$1 SUBSEP $2]=$3; catalog_name[$1]=1; next }
+    {
+      if (NF!=2 || $1 !~ /^[0-9]+_[a-zA-Z0-9_]+$/ || length($2)!=64 || $2 !~ /^[a-f0-9]+$/) {
+        malformed++; next
+      }
+      if (++seen[$1]>1) duplicates++
+      key=$1 SUBSEP $2
+      if ($1 in expected && $2==expected[$1]) current++
+      else if (key in known) {
+        if ($1 in expected) historical_version++; else historical_extra++
+        print "Historical Git match: " $1 " blob=" known[key]
+      } else if ($1 in expected || $1 in catalog_name) unknown_version++
+      else unknown_name++
+    }
+    END {
+      for (n in expected) if (!(n in seen)) missing++
+      printf "Current matches: %d\nHistorical version matches: %d\nHistorical extra matches: %d\n", current, historical_version, historical_extra
+      printf "Unrecognized names: %d\nUnrecognized versions: %d\nMissing current names: %d\nDuplicate rows: %d\nMalformed rows: %d\n", unknown_name, unknown_version, missing, duplicates, malformed
+      if (unknown_name || unknown_version || missing || duplicates || malformed) exit 1
+    }
+  ' "$1" "$2" "$3"
+}
 check_arguments() {
-  [[ "$1" == preflight || "$1" == apply ]] || die 'Invalid mode.'
+  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit ]] || die 'Invalid mode.'
   [[ "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[0-9]+-[0-9]+$ ]] || die 'Invalid run identity.'
   if [[ "$1" == apply ]]; then
     [[ "$4" =~ ^[0-9]+-[0-9]+$ && "$4" != "$3" ]] || die 'A separate verified preflight receipt is required.'
   else
-    [[ -z "$4" ]] || die 'Preflight does not accept a receipt.'
+    [[ -z "$4" ]] || die 'Read-only audit or preflight does not accept a receipt.'
   fi
 }
 
@@ -154,6 +212,15 @@ main() {
   grep -Fv "$MIGRATION|" "$work/after.txt" > "$work/candidate-before.txt"
   compare_history "$work/before.txt" "$work/candidate-before.txt" candidate-history
   cmp apps/api/prisma/migrations/migration_lock.toml "$prisma/migrations/migration_lock.toml"
+  if [[ "$mode" == history-audit ]]; then
+    # This mode cannot issue a preflight receipt or reach backup/apply.
+    assert_absent
+    applied_manifest > "$work/applied.txt"
+    history_catalog > "$work/catalog.txt"
+    history_audit_report "$work/before.txt" "$work/catalog.txt" "$work/applied.txt" || die 'Unclassified historical migrations; no change permitted.'
+    echo 'STAGING_VANS_HISTORY_AUDIT_COMPLETE (diagnostic only; strict preflight unchanged)'
+    return
+  fi
   verify_pending
   root="$HOME/.amarok-staging-backups"
   test ! -L "$root"
@@ -231,6 +298,36 @@ self_test() {
   if grep -Eq 'secret-sentinel|different|[0-9]+_extra' "$temp/diagnostic"; then
     die 'Unexpected diagnostic metadata leaked'
   fi
+  check_arguments history-audit "$CANDIDATE" 123-1 ''
+  if (check_arguments history-audit "$CANDIDATE" 123-1 123-1); then die 'Audit accepted a receipt'; fi
+  history_catalog > "$temp/catalog.txt"
+  verify_history_catalog "$temp/catalog.txt"
+  local historical=20261002040000_amarok_operational_numbers
+  local current_hash=cf108a74b2abb7484516913b475204552d4624da1544e4180973b9b450cdff36
+  local old_hash=0e664495b5804a0f6479439baa02a0fc90ad6dde1a88c66dd146707d48028146
+  local extra=20260919110000_equipment_catalog
+  local extra_hash=a2d55206fc53157ce2e55051bc0e6ea64849c369d91444bdc7f3c773015adfc0
+  printf '%s|%s\n' "$historical" "$current_hash" > "$temp/audit-expected"
+  printf '%s|%s\n%s|%s\n' "$historical" "$old_hash" "$extra" "$extra_hash" > "$temp/audit-actual"
+  history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"
+  grep -Fxq 'Historical version matches: 1' "$temp/audit-result"
+  grep -Fxq 'Historical extra matches: 1' "$temp/audit-result"
+  grep -Fxq "Historical Git match: $historical blob=ad61683e752cdec114fc880b78079a2adecbb0da" "$temp/audit-result"
+  if (compare_history "$temp/audit-expected" "$temp/audit-actual") 2>/dev/null; then die 'Audit weakened strict gate'; fi
+  printf '%s|%s\n' '20260101000000_unknown_sentinel' "$old_hash" >> "$temp/audit-actual"
+  if history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"; then die 'Unrecognized audit name accepted'; fi
+  grep -Fxq 'Unrecognized names: 1' "$temp/audit-result"
+  if grep -Eq "unknown_sentinel|$old_hash|$extra_hash" "$temp/audit-result"; then die 'Audit exposed unapproved metadata'; fi
+  printf '%s|%s\n' "$historical" "$extra_hash" > "$temp/audit-actual"
+  if history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"; then die 'Unrecognized audit checksum accepted'; fi
+  grep -Fxq 'Unrecognized versions: 1' "$temp/audit-result"
+  printf '%s|%s\n%s|%s\n' "$historical" "$old_hash" "$historical" "$old_hash" > "$temp/audit-actual"
+  if history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"; then die 'Duplicate audit entry accepted'; fi
+  grep -Fxq 'Duplicate rows: 1' "$temp/audit-result"
+  : > "$temp/audit-actual"
+  if history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"; then die 'Missing audit entry accepted'; fi
+  grep -Fxq 'Missing current names: 1' "$temp/audit-result"
+  echo 'STAGING_VANS_HISTORY_AUDIT_FIXTURE_VERIFIED'
   # Override compose only in the isolated CI fixture, never in the live path.
   compose() {
     test "$1" = exec && test "$2" = -T && test "$3" = postgres
