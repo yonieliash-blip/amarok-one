@@ -228,6 +228,9 @@ jobs:
           python3 infrastructure/staging/fixtures/service-vans-history-overlay.py check "$refdir/service-vans-history-expected-catalog.txt" "$EVIDENCE/before-catalog.txt"
           docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c "SELECT last_value || CHR(124) || is_called::text FROM public.work_report_number_seq" | grep -Fx '41|true'
           docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c "SELECT last_value || CHR(124) || is_called::text FROM public.service_call_number_seq" | grep -Fx '51|true'
+          cmp "$EVIDENCE/before-catalog.txt" "$refdir/service-vans-history-legacy-before.txt"
+          cmp "$EVIDENCE/after-catalog.txt" "$refdir/service-vans-history-legacy-after.txt"
+          python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-legacy-before.txt" "$EVIDENCE/before-catalog.txt"
           echo 'STAGING_VANS_LEGACY_SCHEMA_HYPOTHESIS_VERIFIED (synthetic only)'
       - name: Verify actual service integration and tenant isolation
         working-directory: candidate
