@@ -14,6 +14,10 @@ jobs:
   rehearse:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [canonical, legacy-overlay]
     services:
       postgres:
         image: postgres:16-alpine
@@ -35,6 +39,7 @@ jobs:
       JWT_SECRET: fixture-only-service-vans-access-key
       JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
       RUN_SERVICE_VANS_FIXTURE: "1"
+      FIXTURE_DB: service_vans_baseline_restore
     steps:
       - name: Set disposable runner context
         env:
@@ -113,6 +118,35 @@ jobs:
           docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-38.txt"
           cmp "$EVIDENCE/expected-38.txt" "$EVIDENCE/actual-38.txt"
           test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d service_vans_baseline_restore -c 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+      - name: Model historical schema in a second disposable database
+        if: matrix.variant == 'legacy-overlay'
+        run: |
+          set -euo pipefail
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          test "$FIXTURE_DB" = service_vans_baseline_restore
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d "$FIXTURE_DB" -c 'SELECT current_database() || CHR(124) || current_user')" = 'service_vans_baseline_restore|fixture'
+          python3 infrastructure/staging/fixtures/service-vans-history-overlay.py ddl > "$RUNNER_TEMP/overlay.sql"
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 --single-transaction -U fixture -d "$FIXTURE_DB" < "$RUNNER_TEMP/overlay.sql"
+          # Reconstruct column order in a synthetic dump, not migration files.
+          docker exec "$FIXTURE_CONTAINER" pg_dump -U fixture -d "$FIXTURE_DB" --no-owner --no-privileges > "$RUNNER_TEMP/overlay-dump.sql"
+          python3 infrastructure/staging/fixtures/service-vans-history-overlay.py reorder "$RUNNER_TEMP/overlay-dump.sql" "$RUNNER_TEMP/ordered-dump.sql"
+          docker exec "$FIXTURE_CONTAINER" createdb -U fixture service_vans_fixture
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 --single-transaction -U fixture -d service_vans_fixture < "$RUNNER_TEMP/ordered-dump.sql"
+          for db in service_vans_baseline_restore service_vans_fixture; do
+            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$db" < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$RUNNER_TEMP/$db.rows"
+            docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$db" -c 'SELECT to_jsonb(t)::text FROM public._prisma_migrations t ORDER BY id' > "$RUNNER_TEMP/$db.history"
+          done
+          cmp "$RUNNER_TEMP/service_vans_baseline_restore.rows" "$RUNNER_TEMP/service_vans_fixture.rows"
+          cmp "$RUNNER_TEMP/service_vans_baseline_restore.history" "$RUNNER_TEMP/service_vans_fixture.history"
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          INSERT INTO organizations (id, name, slug, "updatedAt") VALUES ('50000000-0000-4000-8000-000000000001', 'Synthetic legacy tenant', 'legacy-overlay-fixture', now());
+          INSERT INTO stock_locations (id, "organizationId", name, kind, "updatedAt") VALUES ('50000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000001', 'Synthetic legacy stock', 'WAREHOUSE', now());
+          INSERT INTO equipment_manufacturers (id, "organizationId", name, key, "updatedAt") VALUES ('50000000-0000-4000-8000-000000000003', '50000000-0000-4000-8000-000000000001', 'Synthetic manufacturer', 'fixture', now());
+          INSERT INTO work_report_part_categories (id, "organizationId", name, "updatedAt") VALUES ('50000000-0000-4000-8000-000000000004', '50000000-0000-4000-8000-000000000001', 'Synthetic report category', now());
+          SELECT setval('public.work_report_number_seq', 41, true);
+          SELECT setval('public.service_call_number_seq', 51, true);
+          SQL
+          printf '%s\n' 'FIXTURE_DB=service_vans_fixture' 'DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public' >> "$GITHUB_ENV"
       - name: Install only the pinned candidate dependencies
         working-directory: candidate
         run: |
@@ -124,12 +158,12 @@ jobs:
         run: |
           set -euo pipefail
           for phase in before; do
-            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/$phase-catalog.txt"
-            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/$phase-data.txt"
+            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/$phase-catalog.txt"
+            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/$phase-data.txt"
           done
           test -s "$EVIDENCE/before-catalog.txt"
           test -s "$EVIDENCE/before-data.txt"
-          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT to_jsonb(t)::text FROM public._prisma_migrations t ORDER BY id' > "$EVIDENCE/before-history.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c 'SELECT to_jsonb(t)::text FROM public._prisma_migrations t ORDER BY id' > "$EVIDENCE/before-history.txt"
           code=0
           (cd candidate && pnpm --filter @amarok-one/api exec prisma migrate status) > "$EVIDENCE/prisma-status-before.txt" 2>&1 || code=$?
           printf '%s\n' "$code" > "$EVIDENCE/prisma-status-before.exit"
@@ -140,19 +174,20 @@ jobs:
         working-directory: candidate
         run: |
           set -euo pipefail
-          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/$FIXTURE_DB?schema=public"
+          [[ "$FIXTURE_DB" = service_vans_baseline_restore || "$FIXTURE_DB" = service_vans_fixture ]]
           pnpm --filter @amarok-one/api exec prisma migrate deploy | tee "$EVIDENCE/prisma-deploy.txt"
       - name: Verify exact history, unchanged synthetic rows, and only the expected schema extension
         run: |
           set -euo pipefail
-          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-39.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-39.txt"
           cmp "$EVIDENCE/expected-39.txt" "$EVIDENCE/actual-39.txt"
-          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c "SELECT to_jsonb(t)::text FROM public._prisma_migrations t WHERE migration_name <> '20261229100000_service_van_details' ORDER BY id" > "$EVIDENCE/after-history.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c "SELECT to_jsonb(t)::text FROM public._prisma_migrations t WHERE migration_name <> '20261229100000_service_van_details' ORDER BY id" > "$EVIDENCE/after-history.txt"
           cmp "$EVIDENCE/before-history.txt" "$EVIDENCE/after-history.txt"
-          test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d service_vans_baseline_restore -c "SELECT count(*) FROM public._prisma_migrations WHERE migration_name='20261229100000_service_van_details'")" = 1
-          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/after-data.txt"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d "$FIXTURE_DB" -c "SELECT count(*) FROM public._prisma_migrations WHERE migration_name='20261229100000_service_van_details'")" = 1
+          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/after-data.txt"
           cmp "$EVIDENCE/before-data.txt" "$EVIDENCE/after-data.txt"
-          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/after-catalog.txt"
+          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/after-catalog.txt"
           # Existing catalog entries must not disappear or change. Only six new
           # column definitions and the exact reviewed check may be added.
           comm -23 "$EVIDENCE/before-catalog.txt" "$EVIDENCE/after-catalog.txt" > "$EVIDENCE/catalog-removed.txt"
@@ -168,12 +203,13 @@ jobs:
               for name in ("vehicleModel", "licensePlate", "inspectionExpiresAt", "lastServiceAt", "lastServiceKm", "serviceVanTools")
           } | {("constraint", "inventory_locations", "inventory_locations_service_km_non_negative")}
           PY
-          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-assert.sql
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" < infrastructure/staging/fixtures/service-vans-history-assert.sql
           code=0
           (cd candidate && pnpm --filter @amarok-one/api exec prisma migrate status) > "$EVIDENCE/prisma-status-after.txt" 2>&1 || code=$?
           printf '%s\n' "$code" > "$EVIDENCE/prisma-status-after.exit"
           cat "$EVIDENCE/prisma-status-after.txt"
       - name: Match the checked-in synthetic reference exactly
+        if: matrix.variant == 'canonical'
         run: |
           set -euo pipefail
           refdir=infrastructure/staging/fixtures
@@ -182,18 +218,29 @@ jobs:
           cmp "$EVIDENCE/expected-39.txt" "$refdir/service-vans-history-expected-39.txt"
           test "$(sha256sum "$EVIDENCE/after-catalog.txt" | cut -d ' ' -f1)" = f82f8e76a12ebecc4c95ec08a2ff05ede18fe2b22bcf4fb38f054ddcedfbe51e
           python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-expected-catalog.txt" "$EVIDENCE/before-catalog.txt"
+      - name: Verify the historical overlay hypothesis against audited differences
+        if: matrix.variant == 'legacy-overlay'
+        run: |
+          set -euo pipefail
+          refdir=infrastructure/staging/fixtures
+          cmp "$EVIDENCE/expected-38.txt" "$refdir/service-vans-history-expected-38.txt"
+          cmp "$EVIDENCE/expected-39.txt" "$refdir/service-vans-history-expected-39.txt"
+          python3 infrastructure/staging/fixtures/service-vans-history-overlay.py check "$refdir/service-vans-history-expected-catalog.txt" "$EVIDENCE/before-catalog.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c "SELECT last_value || CHR(124) || is_called::text FROM public.work_report_number_seq" | grep -Fx '41|true'
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d "$FIXTURE_DB" -c "SELECT last_value || CHR(124) || is_called::text FROM public.service_call_number_seq" | grep -Fx '51|true'
+          echo 'STAGING_VANS_LEGACY_SCHEMA_HYPOTHESIS_VERIFIED (synthetic only)'
       - name: Verify actual service integration and tenant isolation
         working-directory: candidate
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
       - name: Record the limits of the evidence
         run: |
-          printf '%s\n' 'Synthetic baseline + simulated audited history, NOT a live backup or deployment receipt.' 'Canonical schema contract must still be compared against the actual Staging database.' > "$EVIDENCE/README.txt"
+          printf '%s\n' 'Synthetic baseline + simulated audited history, NOT a live backup or deployment receipt.' 'Variant is synthetic; neither an observed live schema nor a deployment receipt.' > "$EVIDENCE/README.txt"
           echo 'STAGING_VANS_HISTORICAL_METADATA_REHEARSAL_VERIFIED'
       - name: Retain synthetic evidence only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: service-vans-historical-rehearsal-diagnostic
+          name: service-vans-historical-rehearsal-diagnostic-${{ matrix.variant }}
           path: ${{ env.EVIDENCE }}
           retention-days: 7
           if-no-files-found: error
