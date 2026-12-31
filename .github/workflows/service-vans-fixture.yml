@@ -355,11 +355,21 @@ jobs:
           diff -u "$RUNNER_TEMP/service_vans_fixture.data.sql" "$RUNNER_TEMP/service_vans_baseline_restore.data.sql"
           DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public \
             pnpm --filter @amarok-one/api exec prisma migrate status --schema "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma"
-      - name: Verify baseline matches the pre-module Prisma schema
+      - name: Record pre-module schema drift without declaring the baseline valid
         env:
           DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
         run: |
-          pnpm --filter @amarok-one/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma" --exit-code
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          out="$RUNNER_TEMP/database-baseline"
+          code=0
+          "$GITHUB_WORKSPACE/apps/api/node_modules/.bin/prisma" migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma" --script --exit-code > "$out/pre-module-drift.sql" || code=$?
+          cat "$out/pre-module-drift.sql"
+          test "$code" -eq 0 || test "$code" -eq 2
+          printf '%s\n' "$code" > "$out/pre-module-drift-exit-code.txt"
+          printf '%s\n' 'Drift SQL is diagnostic only; do not execute it. It may include destructive changes or misinterpret partial indexes.' >> "$out/README.txt"
+          if test "$code" -ne 0; then
+            echo 'Historical schema drift remains; the strict baseline gate below must fail.'
+          fi
       - name: Apply only the pending service vans migration to the restored fixture
         env:
           FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
@@ -384,10 +394,26 @@ jobs:
         env:
           DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
-      - name: Retain the validated disposable baseline candidate for review
+      - name: Verify the service vans migration introduces no new Prisma schema drift
+        env:
+          DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          out="$RUNNER_TEMP/database-baseline"
+          code=0
+          "$GITHUB_WORKSPACE/apps/api/node_modules/.bin/prisma" migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$GITHUB_WORKSPACE/apps/api/prisma/schema.prisma" --script --exit-code > "$out/post-module-drift.sql" || code=$?
+          cat "$out/post-module-drift.sql"
+          test "$code" -eq 0 || test "$code" -eq 2
+          test "$code" = "$(cat "$out/pre-module-drift-exit-code.txt")"
+          diff -u "$out/pre-module-drift.sql" "$out/post-module-drift.sql"
+          echo 'SERVICE_VANS_NO_ADDITIONAL_PRISMA_DRIFT'
+      - name: Retain disposable recovery and drift evidence (not a validated baseline)
         uses: actions/upload-artifact@v4
         with:
-          name: database-baseline-fixture
+          name: database-baseline-diagnostic
           path: ${{ runner.temp }}/database-baseline
           retention-days: 7
           if-no-files-found: error
+      - name: Enforce strict baseline schema alignment before declaring success
+        run: |
+          test "$(cat "$RUNNER_TEMP/database-baseline/pre-module-drift-exit-code.txt")" = 0
