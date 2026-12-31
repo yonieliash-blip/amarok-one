@@ -1,0 +1,199 @@
+name: Service vans historical manifest rehearsal
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/service-vans-history-rehearsal.yml"
+      - "infrastructure/staging/fixtures/service-vans-history-*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: service_vans_baseline_restore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d service_vans_baseline_restore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      NODE_ENV: test
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
+      JWT_SECRET: fixture-only-service-vans-access-key
+      JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
+      RUN_SERVICE_VANS_FIXTURE: "1"
+    steps:
+      - name: Set disposable runner context
+        env:
+          CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          test -n "$CONTAINER_ID"
+          printf 'FIXTURE_CONTAINER=%s\nEVIDENCE=%s/historical-fixture\n' "$CONTAINER_ID" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: 57547960123988abaca2344ef6d054924300da5c
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact candidate and restore only the synthetic baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = yonieliash-blip/amarok-one
+          test "$(git -C candidate rev-parse HEAD)" = 57547960123988abaca2344ef6d054924300da5c
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          test "$(git hash-object candidate/apps/api/prisma/migrations/20261229100000_service_van_details/migration.sql)" = 0e1541c166fcb89a1cd3b9198df58d033fdde8de
+          mkdir -p "$EVIDENCE" "$RUNNER_TEMP/source-baseline"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52937657931" --jq '.head_sha + "|" + .conclusion' | grep -Fx '57547960123988abaca2344ef6d054924300da5c|success'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18319025202" --jq '.name + "|" + (.workflow_run.id|tostring) + "|" + .digest' | grep -Fx 'supported-baseline-fixture|52937657931|sha256:e42ce04599b8f263a5410d4078c303e9490171a085d90824e25872e89a740040'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18319025202/zip" > "$RUNNER_TEMP/source-baseline.zip"
+          echo "e42ce04599b8f263a5410d4078c303e9490171a085d90824e25872e89a740040  $RUNNER_TEMP/source-baseline.zip" | sha256sum -c -
+          unzip -j "$RUNNER_TEMP/source-baseline.zip" baseline.dump expected-migrations.txt applied-migrations.txt -d "$RUNNER_TEMP/source-baseline"
+          cmp "$RUNNER_TEMP/source-baseline/expected-migrations.txt" "$RUNNER_TEMP/source-baseline/applied-migrations.txt"
+          test "$(wc -l < "$RUNNER_TEMP/source-baseline/expected-migrations.txt")" = 32
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c "SELECT current_database() || '|' || current_user || '|' || (SELECT count(*) FROM pg_tables WHERE schemaname='public')" | grep -Fx 'service_vans_baseline_restore|fixture|0'
+          docker exec -i "$FIXTURE_CONTAINER" pg_restore -U fixture -d service_vans_baseline_restore --no-owner --no-privileges --exit-on-error --single-transaction < "$RUNNER_TEMP/source-baseline/baseline.dump"
+          for file in candidate/apps/api/prisma/migrations/*/migration.sql; do
+            printf '%s|%s\n' "$(basename "$(dirname "$file")")" "$(sha256sum "$file" | cut -d ' ' -f1)"
+          done | LC_ALL=C sort > "$EVIDENCE/candidate-manifest.txt"
+          test "$(wc -l < "$EVIDENCE/candidate-manifest.txt")" = 33
+          grep -v '^20261229100000_service_van_details|' "$EVIDENCE/candidate-manifest.txt" > "$EVIDENCE/canonical-before.txt"
+          cmp "$EVIDENCE/canonical-before.txt" "$RUNNER_TEMP/source-baseline/expected-migrations.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-canonical.txt"
+          cmp "$EVIDENCE/canonical-before.txt" "$EVIDENCE/actual-canonical.txt"
+      - name: Model exactly the audited Staging metadata on the synthetic database
+        run: |
+          set -euo pipefail
+          # This simulates metadata only, not the execution of the old SQL.
+          # Never replay the seven historical variants against an existing DB.
+          # Exact provenance is independently checked against immutable Git objects.
+          grep -F 'STAGING_VANS_HISTORY_AUDIT_COMPLETE' infrastructure/staging/service-vans-migration.sh > /dev/null
+          cat > "$EVIDENCE/historical-provenance.txt" <<'EOF'
+          20260919110000_equipment_catalog|a2d55206fc53157ce2e55051bc0e6ea64849c369d91444bdc7f3c773015adfc0|7234eaed5166c187b60fd9a27d2f01d786f67f9b|90a751c4e39c173f70bb725d17c9b229e528673c
+          20260919130000_work_reports|43583ecc52bfb6b39163ac0d8c52b8ec70c45b3ceae103fdc737b069cf9c0e1e|85eb0be7abfd49f6d5cd208470a7883b814c4173|8cb1e986244c617cd097d484479c0b7038e4b35f
+          20260919173000_work_report_number_sequence|4313b5c7e3adcd1303497d0d9163e18152e31ca9ac1121987e1abc2a1512a861|d382ea4f0e69ead63329cd304f6e60009386fd7a|a89b23f97af4e27f1003d69da451553dd708f2df
+          20260920123000_customer_sites|d33a3fe7891998e39bc05cfb31921022dceb68df424a8a4b29c0479002f01701|4dc0998943d73e4c3657042bc10436a35e297583|21599f13f9d50af70705e73c80f717e38e885c20
+          20260921215000_service_call_number_sequence|7c043f180ad42e41cef22040620e61d037b040a872cb9b89f2d3a89ad0736957|06dc9cd095413e6dd483441598b2f17a9627687d|a8c9c7a5acfd0aee216cd75bd107196202a7b6b5
+          20260922001500_inventory_locations|effbdb2adcf0f13cb4b85d48ee6bb99546397242cfcaaaa999871aa97d08e51b|d1e8f33e0240760e939ae33d8b2cb8e7bdc7acc0|7736d1f6a374e72f6462c38d9132ca737f8a33fc
+          20261002040000_amarok_operational_numbers|dac581d5d75fdffffe9da026717415668fcca909932c3a7825fa0ccc04f9d96d|97109d5e8e1147b8a6706120f13c6f6ed4705b1f|d5a172a4d3633448d10dadf37c6d16fa21a9d192
+          EOF
+          while IFS='|' read -r name hash blob commit; do
+            path="apps/api/prisma/migrations/$name/migration.sql"
+            test "$(git rev-parse "$commit:$path")" = "$blob"
+            test "$(git cat-file blob "$blob" | sha256sum | cut -d ' ' -f1)" = "$hash"
+          done < "$EVIDENCE/historical-provenance.txt"
+          git cat-file blob 97109d5e8e1147b8a6706120f13c6f6ed4705b1f > "$RUNNER_TEMP/old.sql"
+          { cat "$RUNNER_TEMP/old.sql"; printf '\n'; } > "$RUNNER_TEMP/old-plus-lf.sql"
+          cmp "$RUNNER_TEMP/old-plus-lf.sql" candidate/apps/api/prisma/migrations/20261002040000_amarok_operational_numbers/migration.sql
+          grep -v '^20261002040000_amarok_operational_numbers|' "$EVIDENCE/canonical-before.txt" > "$RUNNER_TEMP/remaining.txt"
+          { cat "$RUNNER_TEMP/remaining.txt"; cut -d '|' -f1,2 "$EVIDENCE/historical-provenance.txt"; } | LC_ALL=C sort > "$EVIDENCE/expected-38.txt"
+          test "$(wc -l < "$EVIDENCE/expected-38.txt")" = 38
+          { cat "$EVIDENCE/expected-38.txt"; grep '^20261229100000_service_van_details|' "$EVIDENCE/candidate-manifest.txt"; } | LC_ALL=C sort > "$EVIDENCE/expected-39.txt"
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-model.sql
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-38.txt"
+          cmp "$EVIDENCE/expected-38.txt" "$EVIDENCE/actual-38.txt"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d service_vans_baseline_restore -c 'SELECT count(*) FROM public._prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+      - name: Install only the pinned candidate dependencies
+        working-directory: candidate
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.12.4 --activate
+          pnpm install --frozen-lockfile
+          pnpm exec turbo run build --filter=@amarok-one/api
+      - name: Capture synthetic data, schema contract and Prisma diagnostics
+        run: |
+          set -euo pipefail
+          for phase in before; do
+            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/$phase-catalog.txt"
+            docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/$phase-data.txt"
+          done
+          test -s "$EVIDENCE/before-catalog.txt"
+          test -s "$EVIDENCE/before-data.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT to_jsonb(t)::text FROM public._prisma_migrations t ORDER BY id' > "$EVIDENCE/before-history.txt"
+          code=0
+          (cd candidate && pnpm --filter @amarok-one/api exec prisma migrate status) > "$EVIDENCE/prisma-status-before.txt" 2>&1 || code=$?
+          printf '%s\n' "$code" > "$EVIDENCE/prisma-status-before.exit"
+          cat "$EVIDENCE/prisma-status-before.txt"
+          # Status may report divergence because six known names are absent from the tree.
+          # Record the actual result; never classify a failing status as success.
+      - name: Rehearse the exact Prisma deploy without editing migration files
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          pnpm --filter @amarok-one/api exec prisma migrate deploy | tee "$EVIDENCE/prisma-deploy.txt"
+      - name: Verify exact history, unchanged synthetic rows, and only the expected schema extension
+        run: |
+          set -euo pipefail
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT migration_name,checksum FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | LC_ALL=C sort > "$EVIDENCE/actual-39.txt"
+          cmp "$EVIDENCE/expected-39.txt" "$EVIDENCE/actual-39.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c "SELECT to_jsonb(t)::text FROM public._prisma_migrations t WHERE migration_name <> '20261229100000_service_van_details' ORDER BY id" > "$EVIDENCE/after-history.txt"
+          cmp "$EVIDENCE/before-history.txt" "$EVIDENCE/after-history.txt"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -XAt -U fixture -d service_vans_baseline_restore -c "SELECT count(*) FROM public._prisma_migrations WHERE migration_name='20261229100000_service_van_details'")" = 1
+          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-fingerprint.sql | LC_ALL=C sort > "$EVIDENCE/after-data.txt"
+          cmp "$EVIDENCE/before-data.txt" "$EVIDENCE/after-data.txt"
+          docker exec -i "$FIXTURE_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-catalog.sql | LC_ALL=C sort > "$EVIDENCE/after-catalog.txt"
+          # Existing catalog entries must not disappear or change. Only six new
+          # column definitions and the exact reviewed check may be added.
+          comm -23 "$EVIDENCE/before-catalog.txt" "$EVIDENCE/after-catalog.txt" > "$EVIDENCE/catalog-removed.txt"
+          test ! -s "$EVIDENCE/catalog-removed.txt"
+          comm -13 "$EVIDENCE/before-catalog.txt" "$EVIDENCE/after-catalog.txt" > "$EVIDENCE/catalog-added.txt"
+          test "$(wc -l < "$EVIDENCE/catalog-added.txt")" = 7
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          additions = [json.loads(line) for line in (Path(os.environ["EVIDENCE"]) / "catalog-added.txt").read_text().splitlines()]
+          assert {tuple(x[:3]) for x in additions} == {
+              ("column", "inventory_locations", name)
+              for name in ("vehicleModel", "licensePlate", "inspectionExpiresAt", "lastServiceAt", "lastServiceKm", "serviceVanTools")
+          } | {("constraint", "inventory_locations", "inventory_locations_service_km_non_negative")}
+          PY
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore < infrastructure/staging/fixtures/service-vans-history-assert.sql
+          code=0
+          (cd candidate && pnpm --filter @amarok-one/api exec prisma migrate status) > "$EVIDENCE/prisma-status-after.txt" 2>&1 || code=$?
+          printf '%s\n' "$code" > "$EVIDENCE/prisma-status-after.exit"
+          cat "$EVIDENCE/prisma-status-after.txt"
+      - name: Match the checked-in synthetic reference exactly
+        run: |
+          set -euo pipefail
+          refdir=infrastructure/staging/fixtures
+          cmp "$EVIDENCE/before-catalog.txt" "$refdir/service-vans-history-expected-catalog.txt"
+          cmp "$EVIDENCE/expected-38.txt" "$refdir/service-vans-history-expected-38.txt"
+          cmp "$EVIDENCE/expected-39.txt" "$refdir/service-vans-history-expected-39.txt"
+          test "$(sha256sum "$EVIDENCE/after-catalog.txt" | cut -d ' ' -f1)" = f82f8e76a12ebecc4c95ec08a2ff05ede18fe2b22bcf4fb38f054ddcedfbe51e
+          python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-expected-catalog.txt" "$EVIDENCE/before-catalog.txt"
+      - name: Verify actual service integration and tenant isolation
+        working-directory: candidate
+        run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
+      - name: Record the limits of the evidence
+        run: |
+          printf '%s\n' 'Synthetic baseline + simulated audited history, NOT a live backup or deployment receipt.' 'Canonical schema contract must still be compared against the actual Staging database.' > "$EVIDENCE/README.txt"
+          echo 'STAGING_VANS_HISTORICAL_METADATA_REHEARSAL_VERIFIED'
+      - name: Retain synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-vans-historical-rehearsal-diagnostic
+          path: ${{ env.EVIDENCE }}
+          retention-days: 7
+          if-no-files-found: error

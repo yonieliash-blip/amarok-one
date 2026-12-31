@@ -5,10 +5,11 @@ on:
     paths:
       - .github/workflows/staging-service-vans-migration.yml
       - infrastructure/staging/service-vans-migration.sh
+      - infrastructure/staging/fixtures/service-vans-history-*
   workflow_dispatch:
     inputs:
       operation:
-        description: Read-only history audit, preflight with backup, or single migration apply
+        description: Read-only history/schema audit, preflight with backup, or single migration apply
         type: choice
         required: true
         default: preflight
@@ -16,6 +17,7 @@ on:
           - preflight
           - apply
           - history-audit
+          - schema-audit
       preflight_receipt:
         description: Verified preflight run ID and attempt (apply only)
         type: string
@@ -92,7 +94,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
           case "$OPERATION" in
-            preflight|history-audit) test -z "$PREFLIGHT_RECEIPT" ;;
+            preflight|history-audit|schema-audit) test -z "$PREFLIGHT_RECEIPT" ;;
             apply) [[ "$PREFLIGHT_RECEIPT" =~ ^[0-9]+-[0-9]+$ ]] ;;
             *) exit 64 ;;
           esac
