@@ -87,8 +87,59 @@ history_audit_report() {
     }
   ' "$1" "$2" "$3"
 }
+# The reference files below came only from the digest-pinned synthetic artifact
+# 18348990361 (run 53010133840, candidate 575479601239...). They are not a
+# Staging backup or a license to accept drift. This mode remains diagnostic.
+verify_schema_reference() {
+  local dir="$1"
+  test "$(sha256sum "$dir/service-vans-history-expected-catalog.txt" | cut -d ' ' -f1)" = 604ff877b7dc973c6ec79df4a784c2f0be37e3764e05753a102eda6b80751c5c
+  test "$(sha256sum "$dir/service-vans-history-expected-38.txt" | cut -d ' ' -f1)" = e832442518ea08ac36b29729c8095779a45f6d644662e7dbf54f04e672a634e7
+  test "$(sha256sum "$dir/service-vans-history-expected-39.txt" | cut -d ' ' -f1)" = 1b9dd6470380e485c6d07649c971d811d8c0133b1c9f1dfb0addf5b01213afbe
+  test "$(git hash-object "$dir/service-vans-history-catalog.sql")" = 7c3dc2bcc0c46dce2a3ab9fa25789d5dccea400b
+  test "$(wc -l < "$dir/service-vans-history-expected-38.txt")" = 38
+  test "$(wc -l < "$dir/service-vans-history-expected-39.txt")" = 39
+  test "$(wc -l < "$dir/service-vans-history-expected-catalog.txt")" = 988
+  test -s "$dir/service-vans-history-compare.py"
+}
+schema_catalog_query() {
+  # The only input is the exact reviewed read-only SQL from the current main.
+  # No row data, sequence values, credentials, or query results enter the log.
+  compose exec -T postgres sh -ec \
+    'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=30000" psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    < "$1"
+}
+schema_audit() {
+  local dir="$work/schema-reference" file
+  mkdir -m 700 "$dir"
+  for file in service-vans-history-expected-catalog.txt service-vans-history-expected-38.txt \
+    service-vans-history-expected-39.txt service-vans-history-catalog.sql service-vans-history-compare.py; do
+    git show "$main_sha:infrastructure/staging/fixtures/$file" > "$dir/$file"
+  done
+  verify_schema_reference "$dir"
+  # Ensure the pinned exact historical 38 contains the same 31 canonical
+  # records (plus the independently reviewed seven historical Git records).
+  grep -v '^20261002040000_amarok_operational_numbers|' "$work/before.txt" > "$work/canonical31.txt"
+  grep -Fxf "$work/canonical31.txt" "$dir/service-vans-history-expected-38.txt" > "$work/matched31.txt"
+  cmp "$work/canonical31.txt" "$work/matched31.txt"
+  { cat "$dir/service-vans-history-expected-38.txt"; grep "^$MIGRATION|" "$work/after.txt"; } | LC_ALL=C sort > "$work/derived39.txt"
+  cmp "$dir/service-vans-history-expected-39.txt" "$work/derived39.txt"
+  applied_manifest > "$work/applied.txt"
+  compare_history "$dir/service-vans-history-expected-38.txt" "$work/applied.txt" schema-audit-history
+  assert_absent
+  schema_catalog_query "$dir/service-vans-history-catalog.sql" > "$work/catalog-unsorted.txt" 2>"$work/catalog-errors.txt" \
+    || die 'Read-only schema catalog query failed; no change permitted.'
+  LC_ALL=C sort "$work/catalog-unsorted.txt" > "$work/catalog-live.txt"
+  python3 "$dir/service-vans-history-compare.py" "$dir/service-vans-history-expected-catalog.txt" "$work/catalog-live.txt" \
+    || die 'Physical schema differs from the reviewed synthetic contract; no change permitted.'
+  verify_refs
+  verify_runtime
+  applied_manifest > "$work/applied-recheck.txt"
+  compare_history "$dir/service-vans-history-expected-38.txt" "$work/applied-recheck.txt" schema-audit-history-recheck
+  assert_absent
+  echo 'STAGING_VANS_SCHEMA_AUDIT_EXACT_MATCH (diagnostic only; no preflight receipt)'
+}
 check_arguments() {
-  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit ]] || die 'Invalid mode.'
+  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit || "$1" == schema-audit ]] || die 'Invalid mode.'
   [[ "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[0-9]+-[0-9]+$ ]] || die 'Invalid run identity.'
   if [[ "$1" == apply ]]; then
     [[ "$4" =~ ^[0-9]+-[0-9]+$ && "$4" != "$3" ]] || die 'A separate verified preflight receipt is required.'
@@ -221,6 +272,11 @@ main() {
     echo 'STAGING_VANS_HISTORY_AUDIT_COMPLETE (diagnostic only; strict preflight unchanged)'
     return
   fi
+  if [[ "$mode" == schema-audit ]]; then
+    # Read-only diagnostic. The strict canonical preflight/apply remain intact.
+    schema_audit
+    return
+  fi
   verify_pending
   root="$HOME/.amarok-staging-backups"
   test ! -L "$root"
@@ -328,6 +384,31 @@ self_test() {
   if history_audit_report "$temp/audit-expected" "$temp/catalog.txt" "$temp/audit-actual" > "$temp/audit-result"; then die 'Missing audit entry accepted'; fi
   grep -Fxq 'Missing current names: 1' "$temp/audit-result"
   echo 'STAGING_VANS_HISTORY_AUDIT_FIXTURE_VERIFIED'
+  check_arguments schema-audit "$CANDIDATE" 123-1 ''
+  if (check_arguments schema-audit "$CANDIDATE" 123-1 123-1); then die 'Schema audit accepted a receipt'; fi
+  local refdir=infrastructure/staging/fixtures
+  verify_schema_reference "$refdir"
+  python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-expected-catalog.txt" "$refdir/service-vans-history-expected-catalog.txt" > "$temp/schema-match.txt"
+  grep -Fxq SCHEMA_CATALOG_EXACT_MATCH "$temp/schema-match.txt"
+  python3 - "$refdir/service-vans-history-expected-catalog.txt" "$temp/schema-mismatch.txt" <<'PY'
+import json
+import sys
+from pathlib import Path
+rows = Path(sys.argv[1]).read_text().splitlines()
+i = next(i for i, row in enumerate(rows) if row.startswith('["column", '))
+entry = json.loads(rows[i])
+entry[4] = "unknown_actual_definition_sentinel"
+rows[i] = json.dumps(entry)
+rows.append(json.dumps(["relation", "unknown_actual_relation_sentinel", "r", "p", False, False]))
+Path(sys.argv[2]).write_text("\n".join(sorted(rows)) + "\n")
+PY
+  if python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-expected-catalog.txt" "$temp/schema-mismatch.txt" > "$temp/schema-diagnostic.txt" 2>&1; then
+    die 'Unexpected physical schema was accepted'
+  fi
+  grep -Fxq 'Changed known catalog rows: 1' "$temp/schema-diagnostic.txt"
+  grep -Fxq 'Unexpected catalog rows: 1' "$temp/schema-diagnostic.txt"
+  if grep -Fq unknown_actual_ "$temp/schema-diagnostic.txt"; then die 'Unknown schema metadata leaked'; fi
+  echo 'STAGING_VANS_SCHEMA_AUDIT_FIXTURE_VERIFIED'
   # Override compose only in the isolated CI fixture, never in the live path.
   compose() {
     test "$1" = exec && test "$2" = -T && test "$3" = postgres

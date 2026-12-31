@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/service-vans-history-rehearsal.yml"
-      - "infrastructure/staging/fixtures/service-vans-history-*.sql"
+      - "infrastructure/staging/fixtures/service-vans-history-*"
 
 permissions:
   contents: read
@@ -173,6 +173,15 @@ jobs:
           (cd candidate && pnpm --filter @amarok-one/api exec prisma migrate status) > "$EVIDENCE/prisma-status-after.txt" 2>&1 || code=$?
           printf '%s\n' "$code" > "$EVIDENCE/prisma-status-after.exit"
           cat "$EVIDENCE/prisma-status-after.txt"
+      - name: Match the checked-in synthetic reference exactly
+        run: |
+          set -euo pipefail
+          refdir=infrastructure/staging/fixtures
+          cmp "$EVIDENCE/before-catalog.txt" "$refdir/service-vans-history-expected-catalog.txt"
+          cmp "$EVIDENCE/expected-38.txt" "$refdir/service-vans-history-expected-38.txt"
+          cmp "$EVIDENCE/expected-39.txt" "$refdir/service-vans-history-expected-39.txt"
+          test "$(sha256sum "$EVIDENCE/after-catalog.txt" | cut -d ' ' -f1)" = f82f8e76a12ebecc4c95ec08a2ff05ede18fe2b22bcf4fb38f054ddcedfbe51e
+          python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-expected-catalog.txt" "$EVIDENCE/before-catalog.txt"
       - name: Verify actual service integration and tenant isolation
         working-directory: candidate
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
