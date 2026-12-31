@@ -1,0 +1,100 @@
+name: Guarded service vans Staging migration
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/staging-service-vans-migration.yml
+      - infrastructure/staging/service-vans-migration.sh
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preflight with backup, or apply the single reviewed migration
+        type: choice
+        required: true
+        default: preflight
+        options:
+          - preflight
+          - apply
+      preflight_receipt:
+        description: Verified preflight run ID and attempt (apply only)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Verify guarded backup and migration plan without Staging access
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: service_vans_backup_fixture
+        options: >-
+          --health-cmd "pg_isready -U fixture -d service_vans_backup_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57547960123988abaca2344ef6d054924300da5c
+          path: reviewed-module
+          persist-credentials: false
+      - run: bash -n infrastructure/staging/service-vans-migration.sh
+      - name: Verify backup and restoration against disposable PostgreSQL
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          FIXTURE_MIGRATION: reviewed-module/apps/api/prisma/migrations/20261229100000_service_van_details/migration.sql
+        run: bash infrastructure/staging/service-vans-migration.sh self-test "$FIXTURE_CONTAINER"
+
+  operate:
+    name: Guarded service vans migration on Staging
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yonieliash-blip'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency:
+      group: staging-operations
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure existing Staging SSH connection
+        env:
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Run only the selected guarded operation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          PREFLIGHT_RECEIPT: ${{ inputs.preflight_receipt }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          case "$OPERATION" in
+            preflight) test -z "$PREFLIGHT_RECEIPT" ;;
+            apply) [[ "$PREFLIGHT_RECEIPT" =~ ^[0-9]+-[0-9]+$ ]] ;;
+            *) exit 64 ;;
+          esac
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            ubuntu@staging.amarok-ce.com \
+            "bash -s -- '$OPERATION' '$GITHUB_SHA' '$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT' '$PREFLIGHT_RECEIPT'" \
+            < infrastructure/staging/service-vans-migration.sh
