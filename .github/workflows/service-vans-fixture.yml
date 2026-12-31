@@ -158,3 +158,110 @@ jobs:
           SQL
       - name: Test real service and tenant isolation on the upgraded schema
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
+
+  # Independent recovery rehearsal on an empty, disposable database only.
+  # Do not remove or relax verify: unassisted migrate deploy still fails.
+  # Prisma recovery is permitted here only after verifying the entire
+  # historical migration's effects and the exact known failure.
+  legacy-index-recovery-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: service_vans_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d service_vans_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      NODE_ENV: test
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public
+      JWT_SECRET: fixture-only-service-vans-access-key
+      JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
+      RUN_SERVICE_VANS_FIXTURE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          corepack enable
+          corepack prepare pnpm@10.12.4 --activate
+          pnpm install --frozen-lockfile
+          pnpm exec turbo run build --filter=@amarok-one/api
+      - name: Reproduce only the reviewed legacy failure on a fresh fixture
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          test "$(git hash-object apps/api/prisma/migrations/20260927220000_customer_sites/migration.sql)" = "4d3f34dae9b46381b2cc16290200a087aeea1bc2"
+          test "$(git hash-object apps/api/prisma/migrations/20261001110000_customer_sites_missing_indexes/migration.sql)" = "75465c2cad8d844bcd3fced2c5605c09c248adf1"
+          if pnpm --filter @amarok-one/api exec prisma migrate deploy > "$RUNNER_TEMP/legacy-fixture.log" 2>&1; then
+            cat "$RUNNER_TEMP/legacy-fixture.log"
+            echo 'Expected known failure was not reproduced; review the history again.'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/legacy-fixture.log"
+          grep -F 'Error: P3018' "$RUNNER_TEMP/legacy-fixture.log"
+          grep -F 'Migration name: 20261001110000_customer_sites_missing_indexes' "$RUNNER_TEMP/legacy-fixture.log"
+          grep -F 'Database error code: 42P07' "$RUNNER_TEMP/legacy-fixture.log"
+          grep -F 'relation "customer_sites_customerId_name_active_key" already exists' "$RUNNER_TEMP/legacy-fixture.log"
+      - name: Prove both index definitions and failed history match the exact reviewed SQL
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          DO $$
+          BEGIN
+            IF current_database() <> 'service_vans_fixture' OR current_user <> 'fixture' THEN
+              RAISE EXCEPTION 'Not the disposable fixture database';
+            END IF;
+            IF (SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL) <> 1 OR
+               (SELECT count(*) FROM "_prisma_migrations" WHERE migration_name = '20261001110000_customer_sites_missing_indexes' AND finished_at IS NULL AND rolled_back_at IS NULL) <> 1 OR
+               (SELECT count(*) FROM "_prisma_migrations" WHERE migration_name = '20260927220000_customer_sites' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) <> 1 OR
+               EXISTS (SELECT 1 FROM "_prisma_migrations" WHERE migration_name > '20261001110000_customer_sites_missing_indexes') THEN
+              RAISE EXCEPTION 'Unexpected migration history; do not resolve';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE
+                 i.indexrelid = to_regclass('public."customer_sites_customerId_name_active_key"')
+                 AND i.indrelid = 'public.customer_sites'::regclass
+                 AND i.indisvalid AND i.indisready AND i.indislive
+                 AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX "customer_sites_customerId_name_active_key" ON public.customer_sites USING btree ("customerId", name) WHERE ("deletedAt" IS NULL)')
+               OR NOT EXISTS (SELECT 1 FROM pg_index i WHERE
+                 i.indexrelid = to_regclass('public."customer_contacts_customerSiteId_idx"')
+                 AND i.indrelid = 'public.customer_contacts'::regclass
+                 AND i.indisvalid AND i.indisready AND i.indislive
+                 AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX "customer_contacts_customerSiteId_idx" ON public.customer_contacts USING btree ("customerSiteId")') THEN
+              RAISE EXCEPTION 'Index definition differs; do not resolve';
+            END IF;
+          END $$;
+          SQL
+      - name: Reconcile only the verified duplicate in this fixture and replay remaining migrations
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          pnpm --filter @amarok-one/api exec prisma migrate resolve --applied 20261001110000_customer_sites_missing_indexes
+          pnpm --filter @amarok-one/api exec prisma migrate deploy
+          pnpm --filter @amarok-one/api exec prisma migrate status
+      - name: Verify every original migration checksum and successful history
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          for file in apps/api/prisma/migrations/*/migration.sql; do
+            name="$(basename "$(dirname "$file")")"
+            checksum="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            printf '%s|%s\n' "$name" "$checksum"
+          done | sort > "$RUNNER_TEMP/expected-migrations.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture \
+            -c 'SELECT migration_name, checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | sort > "$RUNNER_TEMP/applied-migrations.txt"
+          diff -u "$RUNNER_TEMP/expected-migrations.txt" "$RUNNER_TEMP/applied-migrations.txt"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture -c 'SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+      - name: Test real service van updates and tenant isolation after recovery
+        run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
