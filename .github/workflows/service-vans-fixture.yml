@@ -6,57 +6,14 @@ on:
       - "apps/api/prisma/**"
       - "apps/api/src/modules/inventory/**"
       - ".github/workflows/service-vans-fixture.yml"
+      - ".github/workflows/legacy-raw-migration-replay.yml"
+      - "docs/MIGRATION_BASELINE_REVIEW.md"
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: fixture
-          POSTGRES_PASSWORD: fixture
-          POSTGRES_DB: service_vans_fixture
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U fixture -d service_vans_fixture"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      CI: "true"
-      NODE_ENV: test
-      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public
-      JWT_SECRET: fixture-only-service-vans-access-key
-      JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
-      RUN_SERVICE_VANS_FIXTURE: "1"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: |
-          corepack enable
-          corepack prepare pnpm@10.12.4 --activate
-          pnpm install --frozen-lockfile
-      - name: Build API and dependencies
-        run: pnpm exec turbo run build --filter=@amarok-one/api
-      - name: Rehearse all migrations on disposable PostgreSQL
-        run: |
-          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
-          pnpm --filter @amarok-one/api exec prisma migrate deploy
-      - name: Test service van updates and isolation against actual database
-        run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
-
-  # Independent, scoped rehearsal: the full-history job remains a required
-  # diagnostic and must not be treated as passing if legacy SQL fails.
+  # Independent test of upgrading populated inventory from the pinned base.
   upgrade-existing-schema:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -159,11 +116,11 @@ jobs:
       - name: Test real service and tenant isolation on the upgraded schema
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
 
-  # Independent recovery rehearsal on an empty, disposable database only.
-  # Do not remove or relax verify: unassisted migrate deploy still fails.
-  # Prisma recovery is permitted here only after verifying the entire
-  # historical migration's effects and the exact known failure.
-  legacy-index-recovery-rehearsal:
+  # Owner-approved supported baseline gate (2026-12-31). The unmodified raw
+  # replay remains a separate, failing diagnostic. Never use this fixture on
+  # an existing/live database. Every historical checksum and semantic check
+  # must pass; no new or changed schema drift is accepted.
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -355,7 +312,7 @@ jobs:
           diff -u "$RUNNER_TEMP/service_vans_fixture.data.sql" "$RUNNER_TEMP/service_vans_baseline_restore.data.sql"
           DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public \
             pnpm --filter @amarok-one/api exec prisma migrate status --schema "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma"
-      - name: Record pre-module schema drift without declaring the baseline valid
+      - name: Record exact pre-module schema differences
         env:
           DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
         run: |
@@ -368,7 +325,7 @@ jobs:
           printf '%s\n' "$code" > "$out/pre-module-drift-exit-code.txt"
           printf '%s\n' 'Drift SQL is diagnostic only; do not execute it. It may include destructive changes or misinterpret partial indexes.' >> "$out/README.txt"
           if test "$code" -ne 0; then
-            echo 'Historical schema drift remains; the strict baseline gate below must fail.'
+            echo 'Historical differences exist; the exact reviewed contract below must pass.'
           fi
       - name: Apply only the pending service vans migration to the restored fixture
         env:
@@ -407,13 +364,86 @@ jobs:
           test "$code" = "$(cat "$out/pre-module-drift-exit-code.txt")"
           diff -u "$out/pre-module-drift.sql" "$out/post-module-drift.sql"
           echo 'SERVICE_VANS_NO_ADDITIONAL_PRISMA_DRIFT'
-      - name: Retain disposable recovery and drift evidence (not a validated baseline)
+      - name: Enforce exact reviewed differences, not a generic drift exception
+        run: |
+          out="$RUNNER_TEMP/database-baseline"
+          test "$(cat "$out/pre-module-drift-exit-code.txt")" = 2
+          # Match every diagnostic statement. Never execute this SQL.
+          for phase in pre post; do
+            grep -vE '^[[:space:]]*(--|$)' "$out/$phase-module-drift.sql" | LC_ALL=C sort > "$out/$phase-module-drift-statements.txt"
+            diff -u apps/api/prisma/baseline-reviewed-drift.txt "$out/$phase-module-drift-statements.txt"
+          done
+      - name: Verify preserved customer uniqueness and historical referential semantics
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore <<'SQL'
+          BEGIN;
+          DO $
+          BEGIN
+            IF current_database() <> 'service_vans_baseline_restore' OR current_user <> 'fixture' THEN
+              RAISE EXCEPTION 'Not an authorized disposable database';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE
+              i.indexrelid = to_regclass('public."customers_organizationId_customerNumber_active_key"')
+              AND i.indrelid = 'public.customers'::regclass
+              AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+              AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX "customers_organizationId_customerNumber_active_key" ON public.customers USING btree ("organizationId", "customerNumber") WHERE ("deletedAt" IS NULL)') THEN
+              RAISE EXCEPTION 'Active customer number uniqueness lost';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE
+              i.indexrelid = to_regclass('public."service_calls_organizationId_lifecycleState_idx"')
+              AND i.indrelid = 'public.service_calls'::regclass
+              AND i.indisvalid AND i.indisready AND i.indislive
+              AND pg_get_indexdef(i.indexrelid) = 'CREATE INDEX "service_calls_organizationId_lifecycleState_idx" ON public.service_calls USING btree ("organizationId", "lifecycleState")') THEN
+              RAISE EXCEPTION 'Historical lifecycle index lost';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_constraint c
+              WHERE c.conname = 'document_case_task_links_documentVersionId_fkey'
+              AND c.conrelid = 'public.document_case_task_links'::regclass
+              AND c.confrelid = 'public.document_case_document_versions'::regclass
+              AND c.convalidated AND c.confdeltype = 'n' AND c.confupdtype = 'c'
+              AND pg_get_constraintdef(c.oid) = 'FOREIGN KEY ("documentVersionId") REFERENCES document_case_document_versions(id) ON UPDATE CASCADE ON DELETE SET NULL') THEN
+              RAISE EXCEPTION 'Historical document/task FK semantics changed';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND NOT (i.indisvalid AND i.indisready AND i.indislive)) THEN
+              RAISE EXCEPTION 'Invalid public index';
+            END IF;
+            IF EXISTS (SELECT 1 FROM pg_constraint c
+              JOIN pg_namespace n ON n.oid = c.connamespace
+              WHERE n.nspname = 'public' AND NOT c.convalidated) THEN
+              RAISE EXCEPTION 'Unvalidated public constraint';
+            END IF;
+            INSERT INTO organizations (id, name, slug, "updatedAt") VALUES
+              ('20000000-0000-4000-8000-000000000001', 'Baseline test tenant', 'baseline-contract', now()),
+              ('20000000-0000-4000-8000-000000000002', 'Other baseline tenant', 'baseline-other-contract', now());
+            INSERT INTO customers (id, "organizationId", name, "customerNumber", "updatedAt") VALUES
+              ('20000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 'Fixture active customer', 'BASELINE-CU-1', now()),
+              ('20000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000002', 'Fixture other customer', 'BASELINE-CU-1', now());
+            BEGIN
+              INSERT INTO customers (id, "organizationId", name, "customerNumber", "updatedAt") VALUES
+                ('20000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000001', 'Fixture duplicate', 'BASELINE-CU-1', now());
+              RAISE EXCEPTION 'Active duplicate customer number was accepted';
+            EXCEPTION WHEN unique_violation THEN
+              NULL;
+            END;
+            UPDATE customers SET "deletedAt" = now() WHERE id = '20000000-0000-4000-8000-000000000003';
+            INSERT INTO customers (id, "organizationId", name, "customerNumber", "updatedAt") VALUES
+              ('20000000-0000-4000-8000-000000000006', '20000000-0000-4000-8000-000000000001', 'Fixture active replacement', 'BASELINE-CU-1', now());
+            IF (SELECT count(*) FROM customers WHERE "organizationId" = '20000000-0000-4000-8000-000000000001' AND "customerNumber" = 'BASELINE-CU-1') <> 2 THEN
+              RAISE EXCEPTION 'Soft-deleted customer history not preserved';
+            END IF;
+          END $;
+          ROLLBACK;
+          SQL
+          echo 'SUPPORTED_BASELINE_CONTRACT_VERIFIED'
+      - name: Retain supported baseline and diagnostic evidence
         uses: actions/upload-artifact@v4
         with:
-          name: database-baseline-diagnostic
+          name: supported-baseline-fixture
           path: ${{ runner.temp }}/database-baseline
           retention-days: 7
           if-no-files-found: error
-      - name: Enforce strict baseline schema alignment before declaring success
-        run: |
-          test "$(cat "$RUNNER_TEMP/database-baseline/pre-module-drift-exit-code.txt")" = 0

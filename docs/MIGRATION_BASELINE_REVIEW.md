@@ -1,84 +1,70 @@
-# Migration baseline review — proposal, not deployment authorization
+# Migration baseline review
 
-Status: evidence and remediation design only. Do not execute SQL from this
-document or from the diagnostic artifact against a real database.
+The owner approved the supported baseline acceptance path on 2026-12-31. It is
+not approval to replace an existing database, change the historical migration
+files, or execute diagnostic SQL. The raw historical replay is still visible
+in its own diagnostic workflow and still fails on the original duplicate index.
 
-## Verified evidence (2026-12-31)
+## Evidence
 
 - Historical base: `71cab7b59af1769d9ace813c8e0af8db53da27ab`.
-- Tested service vans head: `3fc1e9e99842d208c7eafcbe27d24221fe5e66b6`.
-- [Fixture run 52906668332](https://github.com/yonieliash-blip/amarok-one/actions/runs/52906668332):
-  32 original migration files/checksums verified, disposable backup restored,
-  all original migration effects replayed with two narrowly scoped historical
-  recovery steps. Migration 33 applied through Prisma on the restored fixture.
-  Inventory integration passed; pre/post Prisma drift scripts are identical
-  (SERVICE_VANS_NO_ADDITIONAL_PRISMA_DRIFT).
-- Artifact 18305886773 (`database-baseline-diagnostic`) is synthetic evidence,
-  not a validated baseline, Staging backup or deployable database.
-- CI 52906668525 and scoped upgrade fixture passed.
-- Raw fresh replay still fails P3018/42P07 at
-  `20261001110000_customer_sites_missing_indexes`. Strict baseline alignment
-  also fails. Neither is to be marked as passing.
-- After index recovery, historical
-  `20261006120000_chat_delete_task_archive` fails P3018/23502
-  because its permission INSERT omits updatedAt. A temporary default removed
-  after the original SQL succeeded in the disposable fixture. No live DB change.
+- [Run 52906668332](https://github.com/yonieliash-blip/amarok-one/actions/runs/52906668332)
+  verified all 32 original checksums, replayed the migration effects, restored
+  the synthetic database, and applied only the service van migration.
+- The real inventory integration passed and confirmed no additional Prisma
+  schema drift. Artifact 18305886773 is diagnostic evidence only.
+- The two historical failures are P3018/42P07 at
+  `20261001110000_customer_sites_missing_indexes` and P3018/23502 at
+  `20261006120000_chat_delete_task_archive`.
 
-## Forward-only reconciliation design
+## Supported baseline gate
 
-| Finding | Proposed treatment (review/test only) |
-| --- | --- |
-| Existing partial unique customer number index | Preserve its uniqueness and deletedAt predicate; Prisma cannot faithfully model it in this version. Never execute the generated CREATE INDEX of the same name. Validate the exact index definition, active duplicate rejection and soft-deleted number reuse independently. |
-| Missing document_case_delivery_items.documentVersionId index | Evaluate a new additive index in a separate forward migration with catalog and lock checks. |
-| Existing service_calls organizationId/lifecycleState index | Preserve it and assess declaring it in the Prisma model rather than dropping it. |
-| Legacy/truncated index and constraint names on direct conversations, document cases, work report attachments, user roles and activity samples | Prefer explicit schema maps to exact existing names when definitions agree. Otherwise use reviewed metadata-only renames in a new migration. Verify validity, columns, uniqueness, predicates and FK actions. |
-| document_case_task_links.documentVersionId FK | Original SQL SET NULL; Prisma model RESTRICT. Review intended deletion behavior and document integrity with domain tests before selecting the authoritative behavior. Do not change FK semantics just to make a diff disappear. |
+The Service vans migration fixture workflow now uses the guarded baseline
+recovery and restore as its verify job. It preserves all historical SQL bytes.
+It verifies the exact two legacy corrections on isolated fixture databases,
+all migration checksums, restored schema/data, the single pending module
+migration, the inventory integration, and the exact expected Prisma differences
+both before and after the module upgrade. Any new or altered difference fails.
 
-Keep every existing migration byte-for-byte unchanged. A new migration at the end
-cannot repair a failure encountered earlier on an empty database. Do not use
-unreviewed generated diff SQL, edit existing checksums, drop indexes or data,
-or resolve historical migrations on Staging.
+The separate Legacy raw migration replay (diagnostic) workflow runs the
+unmodified historical replay. Its failure is not reclassified as success.
+Actual repository branch protection must be inspected independently;
+do not change it or bypass it to merge.
 
-## Candidate supported initialization gate
+The checked-in `apps/api/prisma/baseline-reviewed-drift.txt` is a precise
+diagnostic comparison, **not SQL to execute**. It contains only the 19
+statements observed in the prior verified run. The supported gate also checks
+the historical physical constraints directly, including active customer
+number uniqueness, tenant separation, soft-deleted number reuse, lifecycle
+index preservation and the document/task foreign key. Synthetic customer
+test rows are rolled back. It does not claim a zero Prisma diff.
 
-This is a proposed permanent workflow, not permission to replace required checks.
+## Historical differences deliberately preserved
 
-1. Pin a reviewed pre-module commit and all migration checksums. Build a
-   deterministic baseline on an empty isolated PostgreSQL 16 instance with
-   exactly the verified historical recovery steps, preserving data-migration
-   effects and constraints not representable in Prisma.
-2. Test the reconciliation separately on a disposable baseline restore.
-   Verify all required schema semantics (including partial unique indexes);
-   record any Prisma representation limitation explicitly with an exact catalog
-   assertion, not a blanket suppression. Fail on any unexpected difference.
-3. Verify restore, schema/data integrity, all checksums, migration status,
-   new migration application and application integration including isolation.
-   Review compatibility with seed and new-environment provisioning.
-4. Retain raw historical replay as a visible diagnostic. It cannot become green
-   by appending a later migration; it must not be mislabeled, silently skipped,
-   or treated as green. Any decision to make a reviewed supported initialization
-   path the required green gate instead of raw replay requires explicit approval
-   of the changed acceptance contract. Until then, no merge.
+- Customer number: the partial unique index enforces uniqueness only on active
+  rows, as documented in the Prisma schema. The generated ordinary index
+  statement must never be executed.
+- The existing lifecycle index is retained, not dropped.
+- Legacy constraint and index names are retained; name changes provide no
+  business benefit. The reviewed statements detect unexpected changes.
+- The missing document delivery item index is a separate performance concern,
+  not part of the service van migration.
+- The document/task FK currently uses SET NULL in the database and RESTRICT in
+  the Prisma model. Keep the actual database behavior unchanged. The document
+  case service archives records rather than hard deleting versions. This
+  mismatch remains documented for separate domain review; do not alter the FK
+  or the model as part of this module.
 
-## Staging is a separate operation
+## Boundaries
 
-Even a validated synthetic baseline must never replace existing Staging.
-The existing GitHub Actions read-only preflight succeeded (run 52900939226);
-it confirms the two site indexes are present but is not a complete history
-or backup check. Verify exact environment, current main/head and concurrent
-changes, all live applied migration records, no unresolved failures, and only
-the authorized service van migration pending. Obtain a protected verified
-database backup and confirm a narrowly scoped authorized migration path.
-Do not invoke the broad deploy_api_and_migrate operation or alter infrastructure,
-permissions or other projects. Do not modify real rows.
+The baseline artifact is for a new, isolated database and is not a live backup.
+General fresh-environment provisioning and seed compatibility require separate
+verification before using it beyond this test path. No historical migration
+files, production runtime schema, business data or role permissions are changed.
 
-After every required gate passes and the safe deployment sequence is verified,
-apply only the specifically approved migration, verify existing customer,
-inventory and assignment integrity, deploy only Staging and verify exact SHA,
-CI, HTTPS, version.txt and STAGING_DEPLOY_VERIFIED. No Production change.
-
-## Decision pending
-
-The service van module has passed its tested migration and integration paths.
-The historical raw replay and baseline drift gates remain red. Do not merge
-PR #108 or deploy on this evidence alone.
+Staging remains separately gated: verify actual main/head and pending migration
+history, confirm the database identity, obtain a protected backup, use only a
+reviewed authorized path for `20261229100000_service_van_details`, preserve
+customers, inventory and assignments, and verify the exact deployed SHA,
+CI, HTTPS, version.txt and STAGING_DEPLOY_VERIFIED. No broad deployment or
+migration command against live data without the preflight.

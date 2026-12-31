@@ -1,0 +1,59 @@
+name: Legacy raw migration replay (diagnostic)
+
+on:
+  pull_request:
+    paths:
+      - "apps/api/prisma/**"
+      - "apps/api/src/modules/inventory/**"
+      - ".github/workflows/service-vans-fixture.yml"
+      - ".github/workflows/legacy-raw-migration-replay.yml"
+      - "docs/MIGRATION_BASELINE_REVIEW.md"
+
+permissions:
+  contents: read
+
+jobs:
+  raw-legacy-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: service_vans_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d service_vans_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      NODE_ENV: test
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public
+      JWT_SECRET: fixture-only-service-vans-access-key
+      JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
+      RUN_SERVICE_VANS_FIXTURE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          corepack enable
+          corepack prepare pnpm@10.12.4 --activate
+          pnpm install --frozen-lockfile
+      - name: Build API and dependencies
+        run: pnpm exec turbo run build --filter=@amarok-one/api
+      - name: Rehearse all migrations on disposable PostgreSQL
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          pnpm --filter @amarok-one/api exec prisma migrate deploy
+      - name: Test service van updates and isolation against actual database
+        run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
+
