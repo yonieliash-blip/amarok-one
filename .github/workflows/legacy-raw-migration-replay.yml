@@ -56,4 +56,3 @@ jobs:
           pnpm --filter @amarok-one/api exec prisma migrate deploy
       - name: Test service van updates and isolation against actual database
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
-

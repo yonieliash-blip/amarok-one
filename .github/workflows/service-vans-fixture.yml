@@ -379,7 +379,7 @@ jobs:
         run: |
           docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore <<'SQL'
           BEGIN;
-          DO $
+          DO $$
           BEGIN
             IF current_database() <> 'service_vans_baseline_restore' OR current_user <> 'fixture' THEN
               RAISE EXCEPTION 'Not an authorized disposable database';
@@ -436,7 +436,7 @@ jobs:
             IF (SELECT count(*) FROM customers WHERE "organizationId" = '20000000-0000-4000-8000-000000000001' AND "customerNumber" = 'BASELINE-CU-1') <> 2 THEN
               RAISE EXCEPTION 'Soft-deleted customer history not preserved';
             END IF;
-          END $;
+          END $$;
           ROLLBACK;
           SQL
           echo 'SUPPORTED_BASELINE_CONTRACT_VERIFIED'
