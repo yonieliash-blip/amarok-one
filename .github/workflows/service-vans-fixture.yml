@@ -244,24 +244,150 @@ jobs:
             END IF;
           END $$;
           SQL
-      - name: Reconcile only the verified duplicate in this fixture and replay remaining migrations
+      - name: Check out the exact pre-module migration history
+        uses: actions/checkout@v4
+        with:
+          ref: 71cab7b59af1769d9ace813c8e0af8db53da27ab
+          path: baseline-base
+          persist-credentials: false
+      - name: Validate the baseline source and immutable migration files
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          test "$(git -C baseline-base rev-parse HEAD)" = "71cab7b59af1769d9ace813c8e0af8db53da27ab"
+          historical="$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/migrations"
+          test "$(find "$historical" -name migration.sql -type f | wc -l)" -eq 32
+          test "$(git hash-object "$historical/20261006120000_chat_delete_task_archive/migration.sql")" = "6d17499fc4fc24f422e686196ff431435f3c9c42"
+          test "$(find apps/api/prisma/migrations -name migration.sql -type f | wc -l)" -eq 33
+          for file in "$historical"/*/migration.sql; do
+            name="$(basename "$(dirname "$file")")"
+            cmp "$file" "apps/api/prisma/migrations/$name/migration.sql"
+          done
+          cmp "$historical/migration_lock.toml" apps/api/prisma/migrations/migration_lock.toml
+      - name: Reconcile the verified duplicate in this disposable fixture
         run: |
           test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
           pnpm --filter @amarok-one/api exec prisma migrate resolve --applied 20261001110000_customer_sites_missing_indexes
-          pnpm --filter @amarok-one/api exec prisma migrate deploy
-          pnpm --filter @amarok-one/api exec prisma migrate status
-      - name: Verify every original migration checksum and successful history
+      # The exact SQL of the historical chat migration omits a required updatedAt.
+      # A temporary default on this empty test database allows the original,
+      # unmodified SQL to run. Remove it afterwards, as Prisma owns @updatedAt.
+      # No recovery operation is authorized against a real database.
+      - name: Supply the missing timestamp default on the disposable database only
         env:
           FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          DO $$
+          BEGIN
+            IF current_database() <> 'service_vans_fixture' OR current_user <> 'fixture'
+               OR EXISTS (SELECT 1 FROM organizations)
+               OR EXISTS (SELECT 1 FROM users)
+               OR EXISTS (SELECT 1 FROM customers)
+               OR EXISTS (SELECT 1 FROM permissions WHERE slug = 'messages:manage')
+               OR EXISTS (SELECT 1 FROM "_prisma_migrations" WHERE migration_name = '20261006120000_chat_delete_task_archive')
+               OR NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'permissions'
+                 AND column_name = 'updatedAt' AND is_nullable = 'NO' AND column_default IS NULL) THEN
+              RAISE EXCEPTION 'Unexpected fixture state; no temporary correction permitted';
+            END IF;
+          END $$;
+          ALTER TABLE public.permissions ALTER COLUMN "updatedAt" SET DEFAULT CURRENT_TIMESTAMP;
+          SQL
+      - name: Replay the remaining original pre-module migrations
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          pnpm --filter @amarok-one/api exec prisma migrate deploy --schema "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma"
+      - name: Remove the temporary default and verify the historical effects
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$FIXTURE_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture <<'SQL'
+          DO $$
+          BEGIN
+            IF current_database() <> 'service_vans_fixture' OR current_user <> 'fixture'
+               OR NOT EXISTS (SELECT 1 FROM permissions WHERE slug = 'messages:manage' AND "updatedAt" IS NOT NULL)
+               OR (SELECT count(*) FROM "_prisma_migrations" WHERE migration_name = '20261006120000_chat_delete_task_archive' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) <> 1
+               OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
+                 AND ((table_name = 'direct_conversations' AND column_name IN ('deletedAt', 'deletedById'))
+                 OR (table_name = 'tasks' AND column_name IN ('archivedAt', 'archivedById')))) <> 4
+               OR to_regclass('public."direct_conversations_organizationId_deletedAt_idx"') IS NULL
+               OR to_regclass('public."tasks_organizationId_archivedAt_idx"') IS NULL
+               OR EXISTS (SELECT 1 FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL) THEN
+              RAISE EXCEPTION 'Historical migration effects not verified';
+            END IF;
+          END $$;
+          ALTER TABLE public.permissions ALTER COLUMN "updatedAt" DROP DEFAULT;
+          SQL
+      - name: Verify all 32 historical checksums and produce a baseline candidate
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public"
+          historical="$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/migrations"
+          out="$RUNNER_TEMP/database-baseline"
+          mkdir -p "$out"
+          for file in "$historical"/*/migration.sql; do
+            name="$(basename "$(dirname "$file")")"
+            checksum="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            printf '%s|%s\n' "$name" "$checksum"
+          done | sort > "$out/expected-migrations.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture \
+            -c 'SELECT migration_name, checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | sort > "$out/applied-migrations.txt"
+          diff -u "$out/expected-migrations.txt" "$out/applied-migrations.txt"
+          pnpm --filter @amarok-one/api exec prisma migrate status --schema "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma"
+          docker exec "$FIXTURE_CONTAINER" pg_dump -U fixture -d service_vans_fixture --format=custom --no-owner --no-privileges > "$out/baseline.dump"
+          test -s "$out/baseline.dump"
+          docker exec "$FIXTURE_CONTAINER" pg_dump -U fixture -d service_vans_fixture --schema-only --no-owner --no-privileges > "$out/schema.sql"
+          printf '%s\n' 'Disposable PostgreSQL 16 only; not a live backup or approved deployment baseline.' 'Base 71cab7b59af1769d9ace813c8e0af8db53da27ab' 'Historical recovery: verified duplicate-index effects, temporary timestamp default removed.' > "$out/README.txt"
+      - name: Restore the candidate into a second disposable database and compare
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$FIXTURE_CONTAINER" createdb -U fixture service_vans_baseline_restore
+          docker exec -i "$FIXTURE_CONTAINER" pg_restore -U fixture -d service_vans_baseline_restore --no-owner --no-privileges --exit-on-error --single-transaction < "$RUNNER_TEMP/database-baseline/baseline.dump"
+          for db in service_vans_fixture service_vans_baseline_restore; do
+            docker exec "$FIXTURE_CONTAINER" pg_dump -U fixture -d "$db" --schema-only --no-owner --no-privileges \
+              | sed '/^\\restrict /d; /^\\unrestrict /d' > "$RUNNER_TEMP/$db.schema.sql"
+            docker exec "$FIXTURE_CONTAINER" pg_dump -U fixture -d "$db" --data-only --no-owner --no-privileges \
+              | sed '/^\\restrict /d; /^\\unrestrict /d' > "$RUNNER_TEMP/$db.data.sql"
+          done
+          diff -u "$RUNNER_TEMP/service_vans_fixture.schema.sql" "$RUNNER_TEMP/service_vans_baseline_restore.schema.sql"
+          diff -u "$RUNNER_TEMP/service_vans_fixture.data.sql" "$RUNNER_TEMP/service_vans_baseline_restore.data.sql"
+          DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public \
+            pnpm --filter @amarok-one/api exec prisma migrate status --schema "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma"
+      - name: Verify baseline matches the pre-module Prisma schema
+        env:
+          DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
+        run: |
+          pnpm --filter @amarok-one/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$GITHUB_WORKSPACE/baseline-base/apps/api/prisma/schema.prisma" --exit-code
+      - name: Apply only the pending service vans migration to the restored fixture
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
+        run: |
+          test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public"
+          docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore \
+            -c 'SELECT migration_name, checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | sort > "$RUNNER_TEMP/restored-migrations.txt"
+          diff -u "$RUNNER_TEMP/database-baseline/expected-migrations.txt" "$RUNNER_TEMP/restored-migrations.txt"
+          pnpm --filter @amarok-one/api exec prisma migrate deploy
+          pnpm --filter @amarok-one/api exec prisma migrate status
           for file in apps/api/prisma/migrations/*/migration.sql; do
             name="$(basename "$(dirname "$file")")"
             checksum="$(sha256sum "$file" | cut -d ' ' -f 1)"
             printf '%s|%s\n' "$name" "$checksum"
-          done | sort > "$RUNNER_TEMP/expected-migrations.txt"
-          docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture \
-            -c 'SELECT migration_name, checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | sort > "$RUNNER_TEMP/applied-migrations.txt"
-          diff -u "$RUNNER_TEMP/expected-migrations.txt" "$RUNNER_TEMP/applied-migrations.txt"
-          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_fixture -c 'SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
-      - name: Test real service van updates and tenant isolation after recovery
+          done | sort > "$RUNNER_TEMP/expected-upgrade.txt"
+          docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore \
+            -c 'SELECT migration_name, checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | sort > "$RUNNER_TEMP/applied-upgrade.txt"
+          diff -u "$RUNNER_TEMP/expected-upgrade.txt" "$RUNNER_TEMP/applied-upgrade.txt"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -At -v ON_ERROR_STOP=1 -U fixture -d service_vans_baseline_restore -c 'SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL')" = 0
+      - name: Test real service van updates and isolation after baseline restore
+        env:
+          DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
+      - name: Retain the validated disposable baseline candidate for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-baseline-fixture
+          path: ${{ runner.temp }}/database-baseline
+          retention-days: 7
+          if-no-files-found: error

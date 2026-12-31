@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, it } from "vitest";
 
-const databaseUrl =
-  "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public";
+const databaseUrls = [
+  "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public",
+  "postgresql://fixture:fixture@127.0.0.1:5432/service_vans_baseline_restore?schema=public",
+];
 const enabled = process.env.RUN_SERVICE_VANS_FIXTURE === "1";
 
 describe.skipIf(!enabled)("service van details against disposable PostgreSQL", () => {
@@ -15,7 +17,7 @@ describe.skipIf(!enabled)("service van details against disposable PostgreSQL", (
     if (
       process.env.CI !== "true" ||
       process.env.NODE_ENV !== "test" ||
-      process.env.DATABASE_URL !== databaseUrl
+      !databaseUrls.includes(process.env.DATABASE_URL ?? "")
     ) {
       throw new Error("Disposable service vans fixture database required");
     }
