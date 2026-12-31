@@ -158,10 +158,217 @@ schema_audit() {
     echo 'STAGING_VANS_SCHEMA_AUDIT_EXACT_MATCH (diagnostic only; no preflight receipt)'
   fi
 }
+# Legacy mode is deliberately separate from the canonical 32/33 path. It
+# accepts ONLY the exact 38/39 history and full 1120/1127-row catalog proven
+# by audit 53049139672 and the disposable legacy-overlay rehearsal.
+legacy_contract() {
+  local phase="$1" ref="$2" expected count
+  case "$phase" in
+    before) expected=38 ;;
+    after) expected=39 ;;
+    *) die 'Invalid legacy contract phase.' ;;
+  esac
+  applied_manifest > "$work/legacy-applied.txt"
+  compare_history "$ref/service-vans-history-expected-$expected.txt" "$work/legacy-applied.txt" "legacy-$phase"
+  schema_catalog_query "$ref/service-vans-history-catalog.sql" > "$work/legacy-catalog.raw" 2>"$work/legacy-catalog.errors" \
+    || die 'Legacy physical catalog query failed.'
+  LC_ALL=C sort "$work/legacy-catalog.raw" > "$work/legacy-catalog.txt"
+  python3 "$ref/service-vans-history-compare.py" "$ref/service-vans-history-legacy-$phase.txt" "$work/legacy-catalog.txt" \
+    || die 'Legacy physical catalog differs; no further action permitted.'
+  if [[ "$phase" == before ]]; then
+    assert_absent
+  else
+    verify_columns
+    count="$(query "SELECT count(*) FROM public._prisma_migrations WHERE migration_name='$MIGRATION'")"
+    test "$count" = 1
+  fi
+}
+legacy_fingerprint() {
+  local ref="$1" target="$2"
+  schema_catalog_query "$ref/service-vans-history-live-fingerprint.sql" > "$work/fingerprint.raw" 2>"$work/fingerprint.errors" \
+    || die 'Full public-data fingerprint failed.'
+  LC_ALL=C sort "$work/fingerprint.raw" > "$target"
+  # Verify that every public table/sequence in the reviewed physical catalog
+  # is represented, exactly once. Fingerprints and sequence values never log.
+  python3 - "$ref/service-vans-history-legacy-before.txt" "$target" <<'PY'
+import json, sys
+from pathlib import Path
+expected = set()
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if not line.startswith("["):
+        continue
+    r = json.loads(line)
+    if r[0] == "relation" and r[2] in ("r", "p"):
+        expected.add(("table", r[1]))
+    elif r[0] == "sequence":
+        expected.add(("sequence", r[1]))
+actual = []
+for line in Path(sys.argv[2]).read_text().splitlines():
+    if line.startswith("["):
+        r = json.loads(line)
+        assert r[0] in ("table", "sequence") and len(r[-1]) == 64
+        actual.append(tuple(r[:2]))
+if len(actual) != len(expected) or set(actual) != expected:
+    raise SystemExit("Full fingerprint coverage differs from reviewed catalog.")
+PY
+}
+legacy_backup() {
+  local dir="$1" ref="$2"
+  backup_db "$dir"
+  # Every reviewed physical table and sequence must be in the protected dump.
+  python3 - "$ref/service-vans-history-legacy-before.txt" "$dir/archive.list" <<'PY'
+import json, sys
+from pathlib import Path
+archive = Path(sys.argv[2]).read_text().splitlines()
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if not line.startswith("["):
+        continue
+    r = json.loads(line)
+    token = None
+    if r[0] == "relation" and r[2] == "r":
+        token = f" TABLE DATA public {r[1]} "
+    elif r[0] == "sequence":
+        token = f" SEQUENCE SET public {r[1]} "
+    if token and sum(token in a for a in archive) != 1:
+        raise SystemExit("Backup archive lacks exactly one reviewed data object.")
+PY
+}
+legacy_no_active_transactions() {
+  # Conservative, non-blocking check: never stop or terminate sessions. A
+  # subsequent race is detected by the full pre/post fingerprints, not hidden.
+  test "$(query "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend' AND xact_start IS NOT NULL")" = 0 \
+    || die 'Concurrent database transaction; stop without starting migration.'
+}
+legacy_receipt_content() {
+  printf '%s\n' service-vans-legacy-v1 "$main_sha" "$CANDIDATE" "$dbid" "$dboid" "$db_container"
+}
+legacy_check_receipt() {
+  local receipt="$1" file
+  test -d "$receipt" && test ! -L "$receipt" && test -O "$receipt"
+  test "$(stat -c %a "$receipt")" = 700
+  for file in database.dump SHA256SUMS preflight-verified.txt; do
+    test -f "$receipt/$file" && test ! -L "$receipt/$file" && test -O "$receipt/$file"
+    test "$(stat -c %a "$receipt/$file")" = 600
+  done
+  legacy_receipt_content > "$work/expected-legacy-receipt.txt"
+  cmp -s "$work/expected-legacy-receipt.txt" "$receipt/preflight-verified.txt" || die 'Wrong legacy receipt identity.'
+  (cd "$receipt" && sha256sum -c SHA256SUMS >/dev/null)
+}
+legacy_guarded_run() {
+  local ref="$work/schema-reference" dboid root dir dbsize free_kb active_image
+  # Reuse the independently reviewed exact live audit, then re-check throughout
+  # this operation. The audit itself cannot create a receipt.
+  ( local mode=legacy-schema-audit; schema_audit )
+  git show "$main_sha:infrastructure/staging/fixtures/service-vans-history-live-fingerprint.sql" > "$ref/service-vans-history-live-fingerprint.sql"
+  test "$(git hash-object "$ref/service-vans-history-live-fingerprint.sql")" = "$(git rev-parse "$main_sha:infrastructure/staging/fixtures/service-vans-history-live-fingerprint.sql")"
+  dboid="$(query 'SELECT oid FROM pg_database WHERE datname=current_database()')"
+  [[ "$dboid" =~ ^[0-9]+$ ]]
+  legacy_contract before "$ref"
+  root="$HOME/.amarok-staging-backups"
+  test ! -L "$root"
+  if [[ ! -d "$root" ]]; then mkdir -m 700 "$root"; fi
+  test -O "$root" && test "$(stat -c %a "$root")" = 700
+  if [[ "$mode" == legacy-apply ]]; then
+    legacy_check_receipt "$root/service-vans-legacy-$prior"
+  fi
+  dbsize="$(query 'SELECT pg_database_size(current_database())')"
+  free_kb="$(df -Pk "$root" | awk 'NR==2 {print $4}')"
+  [[ "$dbsize" =~ ^[0-9]+$ && "$free_kb" =~ ^[0-9]+$ ]]
+  test "$free_kb" -ge "$(( 2 * dbsize / 1024 + 1048576 ))"
+  dir="$root/service-vans-legacy-$run"
+  mkdir -m 700 "$dir"
+  legacy_no_active_transactions
+  legacy_fingerprint "$ref" "$dir/before.txt"
+  legacy_backup "$dir" "$ref"
+  legacy_fingerprint "$ref" "$dir/after-backup.txt"
+  cmp -s "$dir/before.txt" "$dir/after-backup.txt" || die 'Data changed during legacy backup; stop.'
+  verify_refs
+  verify_runtime
+  test "$(query 'SELECT system_identifier FROM pg_control_system()')" = "$dbid"
+  test "$(query 'SELECT oid FROM pg_database WHERE datname=current_database()')" = "$dboid"
+  legacy_contract before "$ref"
+  legacy_no_active_transactions
+  if [[ "$mode" == legacy-preflight ]]; then
+    legacy_receipt_content > "$dir/preflight-verified.txt"
+    echo "STAGING_VANS_LEGACY_PREFLIGHT_VERIFIED=$run"
+    return
+  fi
+  active_image="$(sudo -n docker inspect --format '{{.Image}}' "$api_container")"
+  test "$active_image" = "$(sudo -n docker image inspect --format '{{.Id}}' amarok-one-staging-api:latest)"
+  legacy_fingerprint "$ref" "$dir/immediately-before.txt"
+  cmp -s "$dir/before.txt" "$dir/immediately-before.txt" || die 'Data changed since legacy backup; stop.'
+  legacy_no_active_transactions
+  compose run --rm --no-deps --no-build --pull never -T --entrypoint sh \
+    -v "$prisma:/app/prisma:ro" api -ec 'prisma migrate deploy --schema=/app/prisma/schema.prisma' </dev/null >"$dir/prisma.log" 2>&1 \
+    || die 'Prisma legacy migration failed; inspect protected log on-host; do not retry or restore automatically.'
+  legacy_contract after "$ref"
+  legacy_fingerprint "$ref" "$dir/after.txt"
+  cmp -s "$dir/before.txt" "$dir/after.txt" || die 'Post-migration full data/history/sequence comparison failed; stop, do not restore automatically.'
+  verify_runtime
+  verify_refs
+  test "$(query 'SELECT system_identifier FROM pg_control_system()')" = "$dbid"
+  test "$(query 'SELECT oid FROM pg_database WHERE datname=current_database()')" = "$dboid"
+  legacy_receipt_content > "$dir/migration-verified.txt"
+  echo "STAGING_VANS_LEGACY_MIGRATION_VERIFIED=$CANDIDATE"
+  echo "STAGING_VANS_MIGRATION_VERIFIED=$CANDIDATE"
+}
+# Runs the SAME contract, fingerprint and backup helpers on the already
+# reconstructed disposable legacy fixture. No Staging credentials are used.
+legacy_fixture_check() {
+  [[ "${CI:-}" == true && "${NODE_ENV:-}" == test && "$1" =~ ^[a-f0-9]{12,64}$ ]] || die 'CI fixture only.'
+  local container="$1" phase="$2" evidence="$3" db=service_vans_fixture
+  local ref=infrastructure/staging/fixtures work
+  [[ "$phase" == before || "$phase" == after ]] || die 'Invalid fixture phase.'
+  test "$DATABASE_URL" = 'postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public'
+  test "$FIXTURE_DB" = "$db"
+  test -d "$evidence"
+  umask 077
+  work="$(mktemp -d)"
+  TEST_CLEANUP="$work"
+  trap 'rm -rf -- "$TEST_CLEANUP"' EXIT
+  compose() {
+    test "$1" = exec && test "$2" = -T && test "$3" = postgres
+    shift 3
+    docker exec -i -e "POSTGRES_DB=$db" -e POSTGRES_USER=fixture "$container" "$@"
+  }
+  test "$(query 'SELECT current_database() || CHR(124) || current_user')" = 'service_vans_fixture|fixture'
+  verify_schema_reference "$ref"
+  verify_legacy_schema_reference "$ref"
+  check_arguments legacy-preflight "$CANDIDATE" 123-1 ''
+  check_arguments legacy-apply "$CANDIDATE" 124-1 123-1
+  if (check_arguments legacy-apply "$CANDIDATE" 124-1 124-1); then die 'Same-run legacy receipt accepted'; fi
+  if (check_arguments legacy-preflight "$CANDIDATE" 123-1 123-1); then die 'Unexpected legacy receipt accepted'; fi
+  legacy_contract "$phase" "$ref"
+  legacy_fingerprint "$ref" "$evidence/guard-$phase.txt"
+  if [[ "$phase" == before ]]; then
+    mkdir -m 700 "$work/backup"
+    legacy_backup "$work/backup" "$ref"
+    legacy_fingerprint "$ref" "$work/after-backup.txt"
+    cmp -s "$evidence/guard-before.txt" "$work/after-backup.txt"
+    local main_sha="$CANDIDATE" dbid=123 dboid=456 db_container="$container"
+    legacy_receipt_content > "$work/backup/preflight-verified.txt"
+    legacy_check_receipt "$work/backup"
+    if (dbid=789; legacy_check_receipt "$work/backup") 2>/dev/null; then die 'Wrong database receipt accepted'; fi
+    docker exec "$container" createdb -U fixture service_vans_guard_restore
+    docker exec -i "$container" pg_restore -U fixture -d service_vans_guard_restore --no-owner --no-privileges --exit-on-error --single-transaction < "$work/backup/database.dump"
+    db=service_vans_guard_restore
+    test "$(query 'SELECT current_database() || CHR(124) || current_user')" = 'service_vans_guard_restore|fixture'
+    legacy_contract before "$ref"
+    legacy_fingerprint "$ref" "$work/restored.txt"
+    cmp -s "$evidence/guard-before.txt" "$work/restored.txt"
+    docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U fixture -d "$db" -c "SELECT setval('public.work_report_number_seq', 99, false)" >/dev/null
+    legacy_fingerprint "$ref" "$work/changed.txt"
+    if cmp -s "$work/restored.txt" "$work/changed.txt"; then die 'Sequence change undetected'; fi
+    echo 'STAGING_VANS_LEGACY_BACKUP_RESTORE_FIXTURE_VERIFIED'
+  else
+    cmp -s "$evidence/guard-before.txt" "$evidence/guard-after.txt" || die 'Legacy fixture full fingerprint differs after migration.'
+    echo 'STAGING_VANS_LEGACY_GUARD_FIXTURE_VERIFIED'
+  fi
+}
 check_arguments() {
-  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit || "$1" == schema-audit || "$1" == legacy-schema-audit ]] || die 'Invalid mode.'
+  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit || "$1" == schema-audit || "$1" == legacy-schema-audit || "$1" == legacy-preflight || "$1" == legacy-apply ]] || die 'Invalid mode.'
   [[ "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[0-9]+-[0-9]+$ ]] || die 'Invalid run identity.'
-  if [[ "$1" == apply ]]; then
+  if [[ "$1" == apply || "$1" == legacy-apply ]]; then
     [[ "$4" =~ ^[0-9]+-[0-9]+$ && "$4" != "$3" ]] || die 'A separate verified preflight receipt is required.'
   else
     [[ -z "$4" ]] || die 'Read-only audit or preflight does not accept a receipt.'
@@ -295,6 +502,10 @@ main() {
   if [[ "$mode" == schema-audit || "$mode" == legacy-schema-audit ]]; then
     # Read-only diagnostic. The strict canonical preflight/apply remain intact.
     schema_audit
+    return
+  fi
+  if [[ "$mode" == legacy-preflight || "$mode" == legacy-apply ]]; then
+    legacy_guarded_run
     return
   fi
   verify_pending
@@ -472,6 +683,8 @@ SQL
 # When streamed over SSH, parse all functions before a child consumes stdin.
 if [[ "$#" == 2 && "$1" == self-test ]]; then
   self_test "$2" </dev/null
+elif [[ "$#" == 4 && "$1" == legacy-fixture-check ]]; then
+  legacy_fixture_check "$2" "$3" "$4" </dev/null
 else
   test "$#" = 4
   main "$@" </dev/null
