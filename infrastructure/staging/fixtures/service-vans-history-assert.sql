@@ -2,7 +2,7 @@
 BEGIN;
 DO $$
 BEGIN
-  IF current_database() <> 'service_vans_baseline_restore' OR current_user <> 'fixture' THEN
+  IF current_database() NOT IN ('service_vans_baseline_restore', 'service_vans_fixture') OR current_user <> 'fixture' THEN
     RAISE EXCEPTION 'Not the authorized disposable database';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT (i.indisvalid AND i.indisready AND i.indislive))
