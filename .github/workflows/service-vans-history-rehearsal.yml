@@ -35,9 +35,13 @@ jobs:
       JWT_SECRET: fixture-only-service-vans-access-key
       JWT_REFRESH_SECRET: fixture-only-service-vans-refresh-key
       RUN_SERVICE_VANS_FIXTURE: "1"
-      EVIDENCE: ${{ runner.temp }}/historical-fixture
-      FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
     steps:
+      - name: Set disposable runner context
+        env:
+          CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          test -n "$CONTAINER_ID"
+          printf 'FIXTURE_CONTAINER=%s\nEVIDENCE=%s/historical-fixture\n' "$CONTAINER_ID" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
