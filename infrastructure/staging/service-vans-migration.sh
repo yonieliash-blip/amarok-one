@@ -312,6 +312,100 @@ legacy_guarded_run() {
   echo "STAGING_VANS_LEGACY_MIGRATION_VERIFIED=$CANDIDATE"
   echo "STAGING_VANS_MIGRATION_VERIFIED=$CANDIDATE"
 }
+# Only fixed, reviewed labels may leave the host. Never print the raw log,
+# connection strings, container output, SQL, or unrecognized error text.
+legacy_failure_log_report() {
+  local log="$1" code found=0
+  for code in P1000 P1001 P1002 P1003 P1008 P1009 P1010 P1011 P1012 P1013 P1014 P1017 P2002 P2003 P2024 P3005 P3006 P3008 P3009 P3010 P3011 P3015 P3017 P3018 P3019 P3021 P3022; do
+    if LC_ALL=C grep -Eq "(^|[^[:alnum:]])$code([^[:alnum:]]|$)" "$log"; then
+      printf 'PRISMA_ERROR_CODE=%s\n' "$code"
+      found=1
+    fi
+  done
+  for code in 42P07 42701 42P01 42703 23502 23503 23505 23514 42501 55P03 57014 08006 3D000; do
+    if LC_ALL=C grep -Eq "(^|[^[:alnum:]])$code([^[:alnum:]]|$)" "$log"; then
+      printf 'POSTGRES_ERROR_CODE=%s\n' "$code"
+      found=1
+    fi
+  done
+  if LC_ALL=C grep -Eqi 'unknown (flag|shorthand flag)|flag provided but not defined' "$log"; then
+    echo 'FAILURE_CATEGORY=COMPOSE_FLAG'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'invalid mount config|mount source path|bind source path|error mounting' "$log"; then
+    echo 'FAILURE_CATEGORY=CONTAINER_MOUNT'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'permission denied|operation not permitted|EACCES' "$log"; then
+    echo 'FAILURE_CATEGORY=PERMISSION'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'could not find Prisma Schema|provided --schema.*(does not exist|not found)|schema\.prisma.*no such file' "$log"; then
+    echo 'FAILURE_CATEGORY=SCHEMA_PATH'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'prisma: (not found|command not found)|executable file not found' "$log"; then
+    echo 'FAILURE_CATEGORY=EXECUTABLE'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'error response from daemon|failed to create (task|container)|OCI runtime' "$log"; then
+    echo 'FAILURE_CATEGORY=CONTAINER_RUNTIME'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'schema engine error|error loading shared library|failed to load.*engine' "$log"; then
+    echo 'FAILURE_CATEGORY=PRISMA_ENGINE'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'environment variable not found|environment variable.*not set' "$log"; then
+    echo 'FAILURE_CATEGORY=ENVIRONMENT'
+    found=1
+  fi
+  if LC_ALL=C grep -Eqi 'network.*not found|network.*unreachable|could not translate host name|can.t reach database server' "$log"; then
+    echo 'FAILURE_CATEGORY=NETWORK'
+    found=1
+  fi
+  if [[ "$found" == 0 ]]; then echo 'FAILURE_CATEGORY=UNCLASSIFIED'; fi
+}
+# One-off diagnostic for the failed, already authorized apply on 01 January.
+# Paths are pinned, not inputs; no receipt, migration, restore or restart.
+legacy_failure_audit() {
+  local ref="$work/schema-reference" dboid root dir file
+  ( local mode=legacy-schema-audit; schema_audit )
+  dboid="$(query 'SELECT oid FROM pg_database WHERE datname=current_database()')"
+  [[ "$dboid" =~ ^[0-9]+$ ]]
+  root="$HOME/.amarok-staging-backups"
+  test -d "$root" && test ! -L "$root" && test -O "$root"
+  test "$(stat -c %a "$root")" = 700
+  # Check the old receipt against its original main, not the diagnostic commit.
+  ( local main_sha=a79e4a5b49a533f7620068d30de4ff708c6626de; legacy_check_receipt "$root/service-vans-legacy-53069948307-1" )
+  dir="$root/service-vans-legacy-53076522647-1"
+  test -d "$dir" && test ! -L "$dir" && test -O "$dir"
+  test "$(stat -c %a "$dir")" = 700
+  for file in database.dump SHA256SUMS before.txt after-backup.txt immediately-before.txt prisma.log; do
+    test -f "$dir/$file" && test ! -L "$dir/$file" && test -O "$dir/$file"
+    test "$(stat -c %a "$dir/$file")" = 600
+  done
+  (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
+  cmp -s "$dir/before.txt" "$dir/after-backup.txt"
+  cmp -s "$dir/before.txt" "$dir/immediately-before.txt"
+  test "$(stat -c %s "$dir/prisma.log")" -le 16777216
+  echo 'FAILED_ATTEMPT_BACKUP_AND_PRE_MIGRATION_FINGERPRINTS_VERIFIED'
+  legacy_failure_log_report "$dir/prisma.log"
+  git show "$main_sha:infrastructure/staging/fixtures/service-vans-history-live-fingerprint.sql" > "$ref/service-vans-history-live-fingerprint.sql"
+  test "$(git hash-object "$ref/service-vans-history-live-fingerprint.sql")" = "$(git rev-parse "$main_sha:infrastructure/staging/fixtures/service-vans-history-live-fingerprint.sql")"
+  legacy_fingerprint "$ref" "$work/current-fingerprint.txt"
+  if cmp -s "$dir/before.txt" "$work/current-fingerprint.txt"; then
+    echo 'FAILED_ATTEMPT_FULL_DATA_HISTORY_SEQUENCE_FINGERPRINT_MATCH'
+  else
+    # This may be legitimate application activity after the failed attempt.
+    # Never infer data corruption or authorize another migration from this.
+    echo 'FINGERPRINT_DIFFERS_SINCE_FAILED_ATTEMPT'
+  fi
+  verify_refs
+  verify_runtime
+  legacy_contract before "$ref"
+  echo 'STAGING_VANS_LEGACY_FAILURE_AUDIT_COMPLETE (read-only; no receipt)'
+}
 # Runs the SAME contract, fingerprint and backup helpers on the already
 # reconstructed disposable legacy fixture. No Staging credentials are used.
 legacy_fixture_check() {
@@ -366,7 +460,7 @@ legacy_fixture_check() {
   fi
 }
 check_arguments() {
-  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit || "$1" == schema-audit || "$1" == legacy-schema-audit || "$1" == legacy-preflight || "$1" == legacy-apply ]] || die 'Invalid mode.'
+  [[ "$1" == preflight || "$1" == apply || "$1" == history-audit || "$1" == schema-audit || "$1" == legacy-schema-audit || "$1" == legacy-preflight || "$1" == legacy-apply || "$1" == legacy-failure-audit ]] || die 'Invalid mode.'
   [[ "$2" =~ ^[a-f0-9]{40}$ && "$3" =~ ^[0-9]+-[0-9]+$ ]] || die 'Invalid run identity.'
   if [[ "$1" == apply || "$1" == legacy-apply ]]; then
     [[ "$4" =~ ^[0-9]+-[0-9]+$ && "$4" != "$3" ]] || die 'A separate verified preflight receipt is required.'
@@ -502,6 +596,10 @@ main() {
   if [[ "$mode" == schema-audit || "$mode" == legacy-schema-audit ]]; then
     # Read-only diagnostic. The strict canonical preflight/apply remain intact.
     schema_audit
+    return
+  fi
+  if [[ "$mode" == legacy-failure-audit ]]; then
+    legacy_failure_audit
     return
   fi
   if [[ "$mode" == legacy-preflight || "$mode" == legacy-apply ]]; then
@@ -650,6 +748,17 @@ PY
   fi
   grep -Fxq 'Unexpected catalog rows: 7' "$temp/legacy-mismatch.txt"
   echo 'STAGING_VANS_LEGACY_SCHEMA_AUDIT_FIXTURE_VERIFIED'
+  check_arguments legacy-failure-audit "$CANDIDATE" 123-1 ''
+  if (check_arguments legacy-failure-audit "$CANDIDATE" 123-1 123-1); then die 'Failure audit accepted a receipt'; fi
+  printf '%s\n' 'Error: P3018' 'Database error code: 42P07' 'unknown flag: --secret-sentinel' 'postgresql://secret-sentinel' 'P9999' > "$temp/failure-log"
+  legacy_failure_log_report "$temp/failure-log" > "$temp/failure-report"
+  printf '%s\n' 'PRISMA_ERROR_CODE=P3018' 'POSTGRES_ERROR_CODE=42P07' 'FAILURE_CATEGORY=COMPOSE_FLAG' > "$temp/failure-expected"
+  cmp "$temp/failure-report" "$temp/failure-expected"
+  printf '%s\n' 'unrecognized secret-sentinel' > "$temp/failure-log"
+  legacy_failure_log_report "$temp/failure-log" > "$temp/failure-report"
+  grep -Fxq 'FAILURE_CATEGORY=UNCLASSIFIED' "$temp/failure-report"
+  test "$(wc -l < "$temp/failure-report")" = 1
+  echo 'STAGING_VANS_FAILURE_AUDIT_REDACTION_FIXTURE_VERIFIED'
   # Override compose only in the isolated CI fixture, never in the live path.
   compose() {
     test "$1" = exec && test "$2" = -T && test "$3" = postgres
