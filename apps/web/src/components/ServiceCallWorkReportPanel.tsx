@@ -14,6 +14,7 @@ import {
   uploadServiceCallWorkReportPhotoRequest,
 } from "../lib/service-calls-api";
 import { printRepairOrder } from "../lib/repair-order-pdf";
+import { WorkReportSignature } from "./WorkReportSignature";
 
 interface Props {
   organizationId: string;
@@ -24,8 +25,6 @@ interface Props {
   canEdit: boolean;
 }
 
-type SignaturePoint = { x: number; y: number };
-type SignatureStroke = SignaturePoint[];
 type ManualPart = { name: string; partNumber: string; quantity: number };
 
 const photoCategories: Array<{ id: RepairOrderPhotoCategory; label: string }> = [
@@ -37,96 +36,6 @@ const photoCategories: Array<{ id: RepairOrderPhotoCategory; label: string }> = 
   { id: "new_parts_installed", label: "צילום חלפים חדשים על הכלי" },
   { id: "old_and_new_parts", label: "חלק ישן ליד חלק חדש מחוץ לכלי" },
 ];
-
-function parseSignatureData(value: string | null): SignatureStroke[] {
-  if (!value) return [];
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(Array.isArray)
-      .map((stroke) =>
-        stroke.filter(
-          (point): point is SignaturePoint =>
-            typeof point === "object" &&
-            point !== null &&
-            typeof (point as SignaturePoint).x === "number" &&
-            typeof (point as SignaturePoint).y === "number",
-        ),
-      )
-      .filter((stroke) => stroke.length > 0);
-  } catch {
-    return [];
-  }
-}
-
-function SignaturePad({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: string | null;
-  disabled: boolean;
-  onChange: (value: string | null) => void;
-}) {
-  const [strokes, setStrokes] = useState<SignatureStroke[]>(() => parseSignatureData(value));
-  const [activeStroke, setActiveStroke] = useState<SignatureStroke | null>(null);
-
-  function pointFromEvent(event: React.PointerEvent<SVGSVGElement>): SignaturePoint {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return {
-      x: ((event.clientX - rect.left) / rect.width) * 1000,
-      y: ((event.clientY - rect.top) / rect.height) * 320,
-    };
-  }
-
-  function commit(next: SignatureStroke[]): void {
-    setStrokes(next);
-    onChange(next.length > 0 ? JSON.stringify(next) : null);
-  }
-
-  return (
-    <div className="repair-order-signature">
-      <svg
-        className="repair-order-signature__canvas"
-        viewBox="0 0 1000 320"
-        role="img"
-        aria-label="אזור חתימה דיגיטלית"
-        onPointerDown={(event) => {
-          if (disabled) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          setActiveStroke([pointFromEvent(event)]);
-        }}
-        onPointerMove={(event) => {
-          if (disabled || !activeStroke) return;
-          setActiveStroke([...activeStroke, pointFromEvent(event)]);
-        }}
-        onPointerUp={() => {
-          if (!activeStroke || disabled) return;
-          commit([...strokes, activeStroke]);
-          setActiveStroke(null);
-        }}
-      >
-        {[...strokes, ...(activeStroke ? [activeStroke] : [])].map((stroke, index) => (
-          <polyline
-            key={`${index}-${stroke.length}`}
-            points={stroke.map((point) => `${point.x},${point.y}`).join(" ")}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="12"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        ))}
-      </svg>
-      {!disabled ? (
-        <Button type="button" variant="secondary" onClick={() => commit([])}>
-          ניקוי חתימה
-        </Button>
-      ) : null}
-    </div>
-  );
-}
 
 export function ServiceCallWorkReportPanel({
   organizationId,
@@ -347,8 +256,8 @@ export function ServiceCallWorkReportPanel({
             </label>
             <div className="customer-form__field">
               <span>חתימה</span>
-              <SignaturePad
-                key={signatureData ?? "empty"}
+              <WorkReportSignature
+                key={activeVisitId}
                 value={signatureData}
                 disabled={!canEdit}
                 onChange={setSignatureData}

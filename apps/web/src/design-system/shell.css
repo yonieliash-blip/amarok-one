@@ -2031,6 +2031,86 @@
   touch-action: none;
 }
 
+.repair-order-signature__dialog {
+  position: fixed;
+  inset: 0;
+  width: min(44rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  margin: auto;
+  padding: var(--ds-space-4);
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ds-color-border);
+  border-radius: var(--ds-radius-xl);
+  background: var(--ds-color-bg-surface);
+  color: var(--ds-color-text);
+  box-shadow: var(--ds-shadow-overlay);
+}
+
+.repair-order-signature__dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+  touch-action: none;
+}
+
+.repair-order-signature__dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-space-2);
+}
+
+.repair-order-signature__dialog-header h3 {
+  margin: 0;
+}
+
+.repair-order-signature__close {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid var(--ds-color-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-color-bg-base);
+  color: var(--ds-color-text);
+  font: inherit;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+.repair-order-signature__hint {
+  margin: var(--ds-space-2) 0;
+  color: var(--ds-color-text-muted);
+}
+
+.repair-order-signature__canvas--interactive {
+  display: block;
+  box-sizing: border-box;
+  height: auto;
+  aspect-ratio: 1000 / 320;
+  min-height: 0;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: crosshair;
+}
+
+.repair-order-signature__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ds-space-2);
+  margin-top: var(--ds-space-3);
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .repair-order-signature__canvas--interactive {
+    width: min(100%, 135vh);
+    margin-inline: auto;
+  }
+}
+
 .repair-order-manual-parts {
   margin-top: var(--ds-space-4);
 }
