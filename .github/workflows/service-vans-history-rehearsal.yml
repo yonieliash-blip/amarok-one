@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/service-vans-history-rehearsal.yml"
       - "infrastructure/staging/fixtures/service-vans-history-*"
+      - "infrastructure/staging/service-vans-migration.sh"
 
 permissions:
   contents: read
@@ -170,6 +171,9 @@ jobs:
           cat "$EVIDENCE/prisma-status-before.txt"
           # Status may report divergence because six known names are absent from the tree.
           # Record the actual result; never classify a failing status as success.
+      - name: Verify the guarded legacy contract and backup on the disposable overlay
+        if: matrix.variant == 'legacy-overlay'
+        run: bash infrastructure/staging/service-vans-migration.sh legacy-fixture-check "$FIXTURE_CONTAINER" before "$EVIDENCE"
       - name: Rehearse the exact Prisma deploy without editing migration files
         working-directory: candidate
         run: |
@@ -232,6 +236,9 @@ jobs:
           cmp "$EVIDENCE/after-catalog.txt" "$refdir/service-vans-history-legacy-after.txt"
           python3 "$refdir/service-vans-history-compare.py" "$refdir/service-vans-history-legacy-before.txt" "$EVIDENCE/before-catalog.txt"
           echo 'STAGING_VANS_LEGACY_SCHEMA_HYPOTHESIS_VERIFIED (synthetic only)'
+      - name: Verify the guarded legacy postcondition and full preservation
+        if: matrix.variant == 'legacy-overlay'
+        run: bash infrastructure/staging/service-vans-migration.sh legacy-fixture-check "$FIXTURE_CONTAINER" after "$EVIDENCE"
       - name: Verify actual service integration and tenant isolation
         working-directory: candidate
         run: pnpm --filter @amarok-one/api exec vitest run src/modules/inventory/service-van-details.database.test.ts
