@@ -298,8 +298,7 @@ legacy_guarded_run() {
   legacy_fingerprint "$ref" "$dir/immediately-before.txt"
   cmp -s "$dir/before.txt" "$dir/immediately-before.txt" || die 'Data changed since legacy backup; stop.'
   legacy_no_active_transactions
-  compose run --rm --no-deps --no-build --pull never -T --entrypoint sh \
-    -v "$prisma:/app/prisma:ro" api -ec 'prisma migrate deploy --schema=/app/prisma/schema.prisma' </dev/null >"$dir/prisma.log" 2>&1 \
+  run_service_van_prisma "$prisma" </dev/null >"$dir/prisma.log" 2>&1 \
     || die 'Prisma legacy migration failed; inspect protected log on-host; do not retry or restore automatically.'
   legacy_contract after "$ref"
   legacy_fingerprint "$ref" "$dir/after.txt"
@@ -473,6 +472,41 @@ compose() {
   sudo -n docker compose --env-file infrastructure/staging/staging.env \
     -f infrastructure/staging/docker-compose.yml "$@"
 }
+# Compose run has --build (default false), not --no-build. Retain the
+# verified local image, prohibit pulls and dependency starts, and mount only
+# the pinned schema read-only. Both guarded paths and the CI rehearsal use it.
+run_service_van_prisma() {
+  compose run --rm --no-deps --build=false --pull never -T --entrypoint sh \
+    -v "$1:/app/prisma:ro" api -ec 'prisma migrate deploy --schema=/app/prisma/schema.prisma'
+}
+# Actual Compose/Prisma invocation on an isolated PostgreSQL fixture. This
+# mode is not in check_arguments or the main-only dispatch allowlist.
+legacy_compose_fixture() {
+  [[ "$CI" == true && "$NODE_ENV" == test && "$FIXTURE_DB" == service_vans_fixture ]] || die 'CI fixture only.'
+  test "$DATABASE_URL" = 'postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public'
+  test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+  test "$1" = "$(realpath candidate/apps/api/prisma)"
+  test "$(git hash-object "$1/migrations/$MIGRATION/migration.sql")" = "$MIGRATION_BLOB"
+  compose() {
+    docker compose -p amarok-vans-compose-fixture -f "$RUNNER_TEMP/service-vans-compose/compose.yml" "$@"
+  }
+  local image before
+  image=amarok-vans-compose-fixture-api:latest
+  before="$(docker image inspect --format '{{.Id}}' "$image")"
+  compose config --quiet
+  test -z "$(compose ps -aq)"
+  # Reproduce the old CLI failure with a harmless command, never a migration.
+  if compose run --rm --no-deps --no-build --pull never -T --entrypoint sh \
+    -v "$1:/app/prisma:ro" api -ec 'exit 91' >"$RUNNER_TEMP/old-compose-flag.log" 2>&1; then
+    die 'Old unsupported invocation unexpectedly succeeded.'
+  fi
+  grep -Eqi 'unknown flag: --no-build|flag provided but not defined.*no-build' "$RUNNER_TEMP/old-compose-flag.log"
+  run_service_van_prisma "$1"
+  test "$before" = "$(docker image inspect --format '{{.Id}}' "$image")"
+  test -z "$(compose ps -aq)"
+  echo 'STAGING_VANS_COMPOSE_PRISMA_FIXTURE_VERIFIED'
+}
+
 query() {
   compose exec -T postgres sh -ec \
     'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=30000" psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' \
@@ -644,8 +678,7 @@ main() {
   test "$active_image" = "$(sudo -n docker image inspect --format '{{.Id}}' amarok-one-staging-api:latest)"
   fingerprint > "$dir/immediately-before.txt"
   cmp "$dir/before.txt" "$dir/immediately-before.txt" || die 'Data changed since backup; stop.'
-  compose run --rm --no-deps --no-build --pull never -T --entrypoint sh \
-    -v "$prisma:/app/prisma:ro" api -ec 'prisma migrate deploy --schema=/app/prisma/schema.prisma' </dev/null
+  run_service_van_prisma "$prisma" </dev/null
   verify_after
   fingerprint > "$dir/after.txt"
   cmp "$dir/before.txt" "$dir/after.txt" || die 'Post-migration data comparison failed; stop, do not restore automatically.'
@@ -792,6 +825,8 @@ SQL
 # When streamed over SSH, parse all functions before a child consumes stdin.
 if [[ "$#" == 2 && "$1" == self-test ]]; then
   self_test "$2" </dev/null
+elif [[ "$#" == 2 && "$1" == legacy-compose-fixture ]]; then
+  legacy_compose_fixture "$2" </dev/null
 elif [[ "$#" == 4 && "$1" == legacy-fixture-check ]]; then
   legacy_fixture_check "$2" "$3" "$4" </dev/null
 else

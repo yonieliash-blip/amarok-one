@@ -175,12 +175,48 @@ jobs:
         if: matrix.variant == 'legacy-overlay'
         run: bash infrastructure/staging/service-vans-migration.sh legacy-fixture-check "$FIXTURE_CONTAINER" before "$EVIDENCE"
       - name: Rehearse the exact Prisma deploy without editing migration files
+        if: matrix.variant == 'canonical'
         working-directory: candidate
         run: |
           set -euo pipefail
           test "$DATABASE_URL" = "postgresql://fixture:fixture@127.0.0.1:5432/$FIXTURE_DB?schema=public"
           [[ "$FIXTURE_DB" = service_vans_baseline_restore || "$FIXTURE_DB" = service_vans_fixture ]]
           pnpm --filter @amarok-one/api exec prisma migrate deploy | tee "$EVIDENCE/prisma-deploy.txt"
+      - name: Rehearse the actual guarded Docker Compose invocation on the legacy fixture
+        if: matrix.variant == 'legacy-overlay'
+        run: |
+          set -euo pipefail
+          test "$DATABASE_URL" = 'postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public'
+          docker compose version
+          dir="$RUNNER_TEMP/service-vans-compose"
+          mkdir "$dir"
+          # Match the Staging runner base, OpenSSL and global Prisma version.
+          # The fixture has no application or Staging credentials.
+          docker build -t amarok-vans-compose-fixture-api:latest -f - "$dir" <<'DOCKERFILE'
+          FROM node:20-alpine
+          RUN apk add --no-cache openssl wget
+          RUN npm install -g prisma@6.19.3
+          WORKDIR /app
+          ENV NODE_ENV=production
+          ENTRYPOINT ["sh", "-c", "exit 92"]
+          DOCKERFILE
+          # A build attempt must fail: only the explicitly prebuilt image may run.
+          printf '%s\n' 'FROM scratch' 'RUN false' > "$dir/Dockerfile"
+          cat > "$dir/compose.yml" <<'YAML'
+          services:
+            api:
+              build: .
+              network_mode: host
+              environment:
+                DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:5432/service_vans_fixture?schema=public
+              depends_on:
+                - unused
+            unused:
+              image: amarok-vans-compose-fixture-api:latest
+              command: ["exit", "93"]
+          YAML
+          bash infrastructure/staging/service-vans-migration.sh legacy-compose-fixture "$(realpath candidate/apps/api/prisma)" | tee "$EVIDENCE/prisma-deploy.txt"
+          grep -Fxq STAGING_VANS_COMPOSE_PRISMA_FIXTURE_VERIFIED "$EVIDENCE/prisma-deploy.txt"
       - name: Verify exact history, unchanged synthetic rows, and only the expected schema extension
         run: |
           set -euo pipefail
