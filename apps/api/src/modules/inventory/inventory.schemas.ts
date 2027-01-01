@@ -20,3 +20,17 @@ export const inventoryLocationIdParamSchema = organizationIdParamSchema.extend({
 
 export type CreateInventoryLocationInput = z.infer<typeof createInventoryLocationSchema>;
 export type AddInventoryItemInput = z.infer<typeof addInventoryItemSchema>;
+
+export const updateServiceVanDetailsSchema = z
+  .object({
+    expectedUpdatedAt: z.string().datetime(),
+    vehicleModel: z.string().trim().min(1).max(120).nullable(),
+    licensePlate: z.string().trim().min(1).max(32).nullable(),
+    inspectionExpiresAt: z.string().date().nullable(),
+    lastServiceAt: z.string().date().nullable(),
+    lastServiceKm: z.number().int().min(0).max(2147483647).nullable(),
+    serviceVanTools: z.array(z.string().trim().min(1).max(120)).max(100),
+  })
+  .strict();
+
+export type UpdateServiceVanDetailsInput = z.infer<typeof updateServiceVanDetailsSchema>;

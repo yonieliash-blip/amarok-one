@@ -830,6 +830,8 @@ export interface TranslationMessages {
     newServiceCall: string;
     newServiceCallCardTitle: string;
     newServiceCallCardNote: string;
+    serviceVansTitle: string;
+    serviceVansNote: string;
     refresh: string;
     loading: string;
     loadError: string;
@@ -862,6 +864,35 @@ export interface TranslationMessages {
     category: string;
     partNumber: string;
     noParts: string;
+  };
+  serviceVans: {
+    title: string;
+    subtitle: string;
+    loading: string;
+    loadError: string;
+    empty: string;
+    model: string;
+    plate: string;
+    inspection: string;
+    technician: string;
+    lastService: string;
+    lastServiceKm: string;
+    parts: string;
+    tools: string;
+    unknown: string;
+    unassigned: string;
+    noParts: string;
+    noTools: string;
+    edit: string;
+    save: string;
+    saving: string;
+    saveError: string;
+    toolsHint: string;
+    name: string;
+    add: string;
+    addError: string;
+    manageParts: string;
+    manageAssignments: string;
   };
   officeDashboard: {
     loading: string;

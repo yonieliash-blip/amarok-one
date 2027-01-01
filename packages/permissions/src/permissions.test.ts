@@ -183,6 +183,12 @@ describe("navigation generation", () => {
 });
 
 describe("route access", () => {
+  it("protects the full service van list with the existing inventory permission", () => {
+    expect(canAccessPath("/service-vans", [PERMISSIONS.INVENTORY_READ])).toBe(true);
+    expect(canAccessPath("/service-vans", [PERMISSIONS.MY_EQUIPMENT_READ])).toBe(false);
+    expect(canAccessPath("/service-vans", [])).toBe(false);
+  });
+
   it("allows technicians to open assigned service call details", () => {
     expect(canAccessPath("/service-calls/abc-123", getDefaultRolePermissions("technician"))).toBe(
       true,

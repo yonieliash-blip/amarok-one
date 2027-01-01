@@ -27,6 +27,7 @@ import { EquipmentDetailPage } from "./pages/equipment/EquipmentDetailPage";
 import { EquipmentFormPage } from "./pages/equipment/EquipmentFormPage";
 import { EquipmentListPage } from "./pages/equipment/EquipmentListPage";
 import { InventoryPage } from "./pages/inventory/InventoryPage";
+import { ServiceVansPage } from "./pages/inventory/ServiceVansPage";
 import { PartsCatalogPage } from "./pages/parts/PartsCatalogPage";
 import { CustomerDetailPage } from "./pages/customers/CustomerDetailPage";
 import { CustomerFormPage } from "./pages/customers/CustomerFormPage";
@@ -97,6 +98,7 @@ export function App() {
                 <Route path="technicians" element={<TechniciansListPage />} />
                 <Route path="calendar" element={<DispatchBoardPage />} />
                 <Route path="inventory" element={<InventoryPage />} />
+                <Route path="service-vans" element={<ServiceVansPage />} />
                 <Route
                   path="purchase-orders"
                   element={<ModulePlaceholderPage titleKey="purchaseOrders" />}

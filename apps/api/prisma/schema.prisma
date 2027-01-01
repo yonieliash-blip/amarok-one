@@ -991,6 +991,12 @@ model InventoryLocation {
   name           String
   type           InventoryLocationType
   assignedUserId String?               @db.Uuid
+  vehicleModel   String?
+  licensePlate   String?
+  inspectionExpiresAt DateTime?        @db.Date
+  lastServiceAt  DateTime?             @db.Date
+  lastServiceKm  Int?
+  serviceVanTools String[]             @default([])
   createdAt      DateTime              @default(now())
   updatedAt      DateTime              @updatedAt
   deletedAt      DateTime?

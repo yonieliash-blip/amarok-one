@@ -66,6 +66,7 @@ function resolvePageTitle(pathname: string, t: ReturnType<typeof useTranslation>
   if (pathname === "/technicians") return t("titles", "technicians");
   if (pathname === "/calendar") return t("titles", "calendar");
   if (pathname === "/inventory") return t("titles", "inventory");
+  if (pathname === "/service-vans") return t("serviceVans", "title");
   if (pathname === "/purchase-orders") return t("titles", "purchaseOrders");
   if (pathname === "/parts") return t("titles", "parts");
   if (pathname === "/tasks") return t("titles", "tasks");

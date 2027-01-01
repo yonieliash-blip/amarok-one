@@ -5,12 +5,18 @@ import { getAuth } from "../../lib/auth-context.js";
 import { requirePermission } from "../../middleware/jwt-guard.js";
 import { tenantGuard } from "../../middleware/tenant-guard.js";
 import { organizationIdParamSchema } from "../organizations/organization.schemas.js";
-import { addInventoryItemSchema, createInventoryLocationSchema } from "./inventory.schemas.js";
+import {
+  addInventoryItemSchema,
+  createInventoryLocationSchema,
+  inventoryLocationIdParamSchema,
+  updateServiceVanDetailsSchema,
+} from "./inventory.schemas.js";
 import {
   addInventoryItem,
   createInventoryLocation,
   getMyVanInventory,
   listInventoryOverview,
+  updateServiceVanDetails,
 } from "./inventory.service.js";
 
 export const inventoryRoutes = new Hono()
@@ -48,6 +54,25 @@ export const inventoryRoutes = new Hono()
           await createInventoryLocation(organizationId, body, getAuth(context).user.sub),
         ),
         201,
+      );
+    },
+  )
+  .patch(
+    "/locations/:locationId/service-van",
+    requirePermission("inventory:write"),
+    zValidator("param", inventoryLocationIdParamSchema),
+    zValidator("json", updateServiceVanDetailsSchema),
+    async (context) => {
+      const { organizationId, locationId } = context.req.valid("param");
+      return context.json(
+        createApiResponse(
+          await updateServiceVanDetails(
+            organizationId,
+            locationId,
+            context.req.valid("json"),
+            getAuth(context).user.sub,
+          ),
+        ),
       );
     },
   )

@@ -9,9 +9,11 @@ import {
   MessageCircle,
   Package,
   Plus,
+  Truck,
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "../../auth/useAuth";
+import { usePermissions } from "../../auth/usePermissions";
 import { LoadingState } from "../../components/LoadingState";
 import { ServiceCallLifecycleBadge } from "../../components/ServiceCallLifecycleBadge";
 import { formatDate, formatNumber } from "../../i18n/format";
@@ -33,19 +35,21 @@ import { getCurrentInspirationRequest } from "../../lib/inspiration-api";
 type PageStatus = "loading" | "ready" | "error";
 
 interface Metric {
-  id: "open" | "newCall" | "today" | "waitingManager" | "messages";
+  id: "open" | "newCall" | "today" | "waitingManager" | "messages" | "serviceVans";
   titleKey:
     | "openCallsTitle"
     | "newServiceCallCardTitle"
     | "todayTitle"
     | "waitingManagerTitle"
-    | "messagesTitle";
+    | "messagesTitle"
+    | "serviceVansTitle";
   noteKey:
     | "openCallsNote"
     | "newServiceCallCardNote"
     | "todayNote"
     | "waitingManagerNote"
-    | "messagesNote";
+    | "messagesNote"
+    | "serviceVansNote";
   icon: LucideIcon;
   value: number | null;
   to?: string;
@@ -80,6 +84,8 @@ export function ManagementDashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   const canWrite = user ? hasServiceCallsWrite(user.permissions) : false;
+  const { canAccessPath } = usePermissions();
+  const canViewServiceVans = canAccessPath("/service-vans");
   const todayStart = useMemo(() => startOfLocalDay(new Date()), []);
   const todayEnd = useMemo(() => endOfLocalDay(new Date()), []);
 
@@ -163,8 +169,20 @@ export function ManagementDashboardPage() {
         value: unreadMessages,
         to: "/messages",
       },
+      ...(canViewServiceVans
+        ? [
+            {
+              id: "serviceVans" as const,
+              titleKey: "serviceVansTitle" as const,
+              noteKey: "serviceVansNote" as const,
+              icon: Truck,
+              value: null,
+              to: "/service-vans",
+            },
+          ]
+        : []),
     ],
-    [canWrite, calls, todayEnd, todayStart, unreadMessages],
+    [canViewServiceVans, canWrite, calls, todayEnd, todayStart, unreadMessages],
   );
 
   const greeting = useMemo(() => {

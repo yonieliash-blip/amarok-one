@@ -74,6 +74,7 @@ export const APP_ROUTE_ACCESS: readonly RouteAccessRule[] = [
   { path: "/technicians", permissions: [PERMISSIONS.TECHNICIANS_READ] },
   { path: "/calendar", permissions: [PERMISSIONS.CALENDAR_READ] },
   { path: "/inventory", permissions: [PERMISSIONS.INVENTORY_READ] },
+  { path: "/service-vans", permissions: [PERMISSIONS.INVENTORY_READ] },
   { path: "/purchase-orders", permissions: [PERMISSIONS.PURCHASE_ORDERS_READ] },
   { path: "/parts", permissions: [PERMISSIONS.PARTS_READ] },
   { path: "/tasks", permissions: [PERMISSIONS.TASKS_READ] },
