@@ -1,5 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
-import type { PointerEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@amarok-one/ui";
 import {
   parseSignatureData,
@@ -44,64 +43,194 @@ function SignatureDialog({
 }: Pick<Props, "value" | "onChange"> & { onDismiss: () => void }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const pointerId = useRef<number | null>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<SVGSVGElement>(null);
+  const activeInput = useRef<{ kind: "touch" | "pointer"; id: number } | null>(null);
   const active = useRef<SignatureStroke>([]);
   const [draft, setDraft] = useState(() => parseSignatureData(value));
   const [visibleStroke, setVisibleStroke] = useState<SignatureStroke>([]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    const surface = surfaceRef.current;
+    const canvas = canvasRef.current;
+    if (!dialog || !surface || !canvas) return;
+
+    const drawingSurface = surface;
+    const drawingCanvas = canvas;
     const root = document.documentElement;
     const body = document.body;
-    const previousRootOverflow = root.style.overflow;
-    const previousBodyOverflow = body.style.overflow;
-    const previousRootOverscroll = root.style.overscrollBehavior;
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    const previousRoot = {
+      overflow: root.style.overflow,
+      overscrollBehavior: root.style.overscrollBehavior,
+      scrollBehavior: root.style.scrollBehavior,
+    };
+    const previousBody = {
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      bottom: body.style.bottom,
+      width: body.style.width,
+      overflow: body.style.overflow,
+      overscrollBehavior: body.style.overscrollBehavior,
+    };
+
+    // iOS Safari can pan an overflow-hidden document. Freeze its visual offset as well.
+    Object.assign(body.style, {
+      position: "fixed",
+      top: `-${scrollY}px`,
+      left: `-${scrollX}px`,
+      right: "auto",
+      bottom: "auto",
+      width: "100%",
+      overflow: "hidden",
+      overscrollBehavior: "none",
+    });
+    Object.assign(root.style, {
+      overflow: "hidden",
+      overscrollBehavior: "none",
+      scrollBehavior: "auto",
+    });
+
+    const nonPassive = { passive: false };
+    const captureNonPassive = { capture: true, passive: false };
+
+    function preventGesture(event: Event): void {
+      if (event.cancelable) event.preventDefault();
+    }
+
+    function appendPoint(clientX: number, clientY: number): void {
+      const next = signaturePointFromBounds(
+        clientX,
+        clientY,
+        drawingCanvas.getBoundingClientRect(),
+      );
+      if (!next) return;
+      const last = active.current.at(-1);
+      if (last?.x === next.x && last.y === next.y) return;
+      active.current = [...active.current, next];
+      setVisibleStroke(active.current);
+    }
+
+    function beginStroke(kind: "touch" | "pointer", id: number, x: number, y: number): void {
+      if (activeInput.current !== null) return;
+      activeInput.current = { kind, id };
+      active.current = [];
+      appendPoint(x, y);
+    }
+
+    function finishStroke(): void {
+      const stroke = active.current;
+      activeInput.current = null;
+      active.current = [];
+      setVisibleStroke([]);
+      if (stroke.length > 0) setDraft((current) => [...current, stroke]);
+    }
+
+    function activeTouch(touches: TouchList): Touch | undefined {
+      const input = activeInput.current;
+      if (input?.kind !== "touch") return undefined;
+      return Array.from(touches).find((touch) => touch.identifier === input.id);
+    }
+
+    // Use native, non-passive touch handlers rather than React's delegated touch events.
+    // The HTML surface (not an SVG child) owns the gesture.
+    function touchStart(event: TouchEvent): void {
+      preventGesture(event);
+      const touch = event.changedTouches[0];
+      if (!touch || event.touches.length !== 1) return;
+      beginStroke("touch", touch.identifier, touch.clientX, touch.clientY);
+    }
+
+    function touchMove(event: TouchEvent): void {
+      preventGesture(event);
+      const touch = activeTouch(event.changedTouches);
+      if (touch) appendPoint(touch.clientX, touch.clientY);
+    }
+
+    function touchEnd(event: TouchEvent): void {
+      const touch = activeTouch(event.changedTouches);
+      if (!touch) return;
+      preventGesture(event);
+      appendPoint(touch.clientX, touch.clientY);
+      finishStroke();
+    }
+
+    function touchCancel(event: TouchEvent): void {
+      if (activeTouch(event.changedTouches)) finishStroke();
+    }
+
+    function pointerDown(event: PointerEvent): void {
+      if (event.pointerType === "touch" || event.button !== 0 || activeInput.current) return;
+      preventGesture(event);
+      drawingSurface.setPointerCapture(event.pointerId);
+      beginStroke("pointer", event.pointerId, event.clientX, event.clientY);
+    }
+
+    function matchesPointer(event: PointerEvent): boolean {
+      const input = activeInput.current;
+      return input?.kind === "pointer" && input.id === event.pointerId;
+    }
+
+    function pointerMove(event: PointerEvent): void {
+      if (!matchesPointer(event)) return;
+      preventGesture(event);
+      appendPoint(event.clientX, event.clientY);
+    }
+
+    function pointerUp(event: PointerEvent): void {
+      if (!matchesPointer(event)) return;
+      appendPoint(event.clientX, event.clientY);
+      finishStroke();
+      if (drawingSurface.hasPointerCapture(event.pointerId)) {
+        drawingSurface.releasePointerCapture(event.pointerId);
+      }
+    }
+
+    function pointerCancel(event: PointerEvent): void {
+      if (matchesPointer(event)) finishStroke();
+    }
+
+    surface.addEventListener("touchstart", touchStart, nonPassive);
+    document.addEventListener("touchmove", touchMove, captureNonPassive);
+    document.addEventListener("touchend", touchEnd, captureNonPassive);
+    document.addEventListener("touchcancel", touchCancel, captureNonPassive);
+    document.addEventListener("wheel", preventGesture, captureNonPassive);
+    document.addEventListener("gesturestart", preventGesture, captureNonPassive);
+    document.addEventListener("gesturechange", preventGesture, captureNonPassive);
+    surface.addEventListener("pointerdown", pointerDown);
+    surface.addEventListener("pointermove", pointerMove);
+    surface.addEventListener("pointerup", pointerUp);
+    surface.addEventListener("pointercancel", pointerCancel);
+    surface.addEventListener("lostpointercapture", pointerCancel);
     dialog.showModal();
-    root.style.overflow = "hidden";
-    body.style.overflow = "hidden";
-    root.style.overscrollBehavior = "none";
 
     return () => {
+      surface.removeEventListener("touchstart", touchStart);
+      document.removeEventListener("touchmove", touchMove, true);
+      document.removeEventListener("touchend", touchEnd, true);
+      document.removeEventListener("touchcancel", touchCancel, true);
+      document.removeEventListener("wheel", preventGesture, true);
+      document.removeEventListener("gesturestart", preventGesture, true);
+      document.removeEventListener("gesturechange", preventGesture, true);
+      surface.removeEventListener("pointerdown", pointerDown);
+      surface.removeEventListener("pointermove", pointerMove);
+      surface.removeEventListener("pointerup", pointerUp);
+      surface.removeEventListener("pointercancel", pointerCancel);
+      surface.removeEventListener("lostpointercapture", pointerCancel);
       if (dialog.open) dialog.close();
-      root.style.overflow = previousRootOverflow;
-      body.style.overflow = previousBodyOverflow;
-      root.style.overscrollBehavior = previousRootOverscroll;
+      Object.assign(body.style, previousBody);
+      Object.assign(root.style, { ...previousRoot, scrollBehavior: "auto" });
+      window.scrollTo(scrollX, scrollY);
+      root.style.scrollBehavior = previousRoot.scrollBehavior;
     };
   }, []);
 
-  function point(event: PointerEvent<SVGSVGElement>) {
-    return signaturePointFromBounds(
-      event.clientX,
-      event.clientY,
-      event.currentTarget.getBoundingClientRect(),
-    );
-  }
-
-  function appendPoint(event: PointerEvent<SVGSVGElement>): void {
-    const next = point(event);
-    if (!next) return;
-    const last = active.current.at(-1);
-    if (last?.x === next.x && last.y === next.y) return;
-    active.current = [...active.current, next];
-    setVisibleStroke(active.current);
-  }
-
-  function finishStroke(event: PointerEvent<SVGSVGElement>, includeLastPoint: boolean): void {
-    if (pointerId.current !== event.pointerId) return;
-    if (includeLastPoint) appendPoint(event);
-    const stroke = active.current;
-    pointerId.current = null;
-    active.current = [];
-    setVisibleStroke([]);
-    if (stroke.length > 0) setDraft((current) => [...current, stroke]);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-  }
-
   function clear(): void {
-    if (pointerId.current !== null) return;
+    if (activeInput.current !== null) return;
     setDraft([]);
     setVisibleStroke([]);
     active.current = [];
@@ -130,33 +259,20 @@ function SignatureDialog({
         </button>
       </div>
       <p className="repair-order-signature__hint">יש לחתום בתוך המסגרת ולאשר את החתימה.</p>
-      <svg
-        className="repair-order-signature__canvas repair-order-signature__canvas--interactive"
-        viewBox="0 0 1000 320"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label="אזור חתימה דיגיטלית"
-        onPointerDown={(event) => {
-          if (pointerId.current !== null || event.button !== 0) return;
-          const first = point(event);
-          if (!first) return;
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          pointerId.current = event.pointerId;
-          active.current = [first];
-          setVisibleStroke(active.current);
-        }}
-        onPointerMove={(event) => {
-          if (pointerId.current !== event.pointerId) return;
-          event.preventDefault();
-          appendPoint(event);
-        }}
-        onPointerUp={(event) => finishStroke(event, true)}
-        onPointerCancel={(event) => finishStroke(event, false)}
-        onLostPointerCapture={(event) => finishStroke(event, false)}
-      >
-        <SignatureDrawing strokes={[...draft, ...(visibleStroke.length ? [visibleStroke] : [])]} />
-      </svg>
+      <div ref={surfaceRef} className="repair-order-signature__surface">
+        <svg
+          ref={canvasRef}
+          className="repair-order-signature__canvas repair-order-signature__canvas--interactive"
+          viewBox="0 0 1000 320"
+          preserveAspectRatio="none"
+          role="img"
+          aria-label="אזור חתימה דיגיטלית"
+        >
+          <SignatureDrawing
+            strokes={[...draft, ...(visibleStroke.length ? [visibleStroke] : [])]}
+          />
+        </svg>
+      </div>
       <div className="repair-order-signature__actions">
         <Button type="button" variant="secondary" onClick={clear}>
           ניקוי חתימה
@@ -166,7 +282,7 @@ function SignatureDialog({
           variant="primary"
           disabled={visibleStroke.length > 0 || (draft.length === 0 && !value)}
           onClick={() => {
-            if (pointerId.current !== null) return;
+            if (activeInput.current !== null) return;
             onChange(draft.length ? JSON.stringify(draft) : null);
             onDismiss();
           }}
