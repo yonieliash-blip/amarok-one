@@ -2036,11 +2036,13 @@
   inset: 0;
   width: min(44rem, calc(100% - 2rem));
   max-height: calc(100% - 2rem);
+  max-height: calc(100dvh - 2rem);
   margin: auto;
   padding: var(--ds-space-4);
   box-sizing: border-box;
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
   border: 1px solid var(--ds-color-border);
   border-radius: var(--ds-radius-xl);
   background: var(--ds-color-bg-surface);
@@ -2083,6 +2085,15 @@
   color: var(--ds-color-text-muted);
 }
 
+.repair-order-signature__surface {
+  width: 100%;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .repair-order-signature__canvas--interactive {
   display: block;
   box-sizing: border-box;
@@ -2094,7 +2105,7 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  cursor: crosshair;
+  pointer-events: none;
 }
 
 .repair-order-signature__actions {
@@ -2105,8 +2116,13 @@
 }
 
 @media (orientation: landscape) and (max-height: 480px) {
-  .repair-order-signature__canvas--interactive {
+  .repair-order-signature__dialog {
+    padding: var(--ds-space-3);
+  }
+
+  .repair-order-signature__surface {
     width: min(100%, 135vh);
+    width: min(100%, 135dvh);
     margin-inline: auto;
   }
 }
