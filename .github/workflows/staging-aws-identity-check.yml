@@ -1,0 +1,42 @@
+name: Staging AWS identity check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.actor == 'yonieliash-blip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: staging
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      EXPECTED_ACCOUNT: ${{ vars.STAGING_AWS_ACCOUNT_ID }}
+      MONITOR_ROLE: ${{ vars.STAGING_AWS_MONITOR_ROLE_ARN }}
+    steps:
+      - name: Require staging-only settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]]
+          test "$MONITOR_ROLE" = "arn:aws:iam::$EXPECTED_ACCOUNT:role/amarok-one-staging-github-monitor"
+      - name: Obtain short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          aws-region: eu-central-1
+          role-to-assume: ${{ env.MONITOR_ROLE }}
+          role-session-name: amarok-staging-monitor-${{ github.run_id }}
+          role-duration-seconds: 900
+          allowed-account-ids: ${{ env.EXPECTED_ACCOUNT }}
+      - name: Verify identity and SES account status (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$EXPECTED_ACCOUNT"
+          aws sesv2 get-account --query '{SendingEnabled:SendingEnabled,ProductionAccessEnabled:ProductionAccessEnabled}' --output json
+          aws iam list-access-keys --user-name amarok-one-staging-password-recovery --query 'length(AccessKeyMetadata[?Status==`Active`])' --output text
+          echo STAGING_OIDC_READ_ONLY_VERIFIED
